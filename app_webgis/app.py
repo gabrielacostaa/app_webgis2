@@ -1699,7 +1699,7 @@ def upload_shapefile_bulk():
         return redirect(url_for('index'))
 
     file = request.files['shapefile_zip']
-    if file.filename == '' or not file.filename.endswith('.zip'):
+    if file.filename == '' or not file.filename.lower().endswith('.zip'):
         flash('Por favor, envie um arquivo compactado em formato .zip contendo os arquivos do Shapefile (.shp, .shx, .dbf, .prj).', 'danger')
         return redirect(url_for('index'))
 
@@ -1711,7 +1711,13 @@ def upload_shapefile_bulk():
             with zipfile.ZipFile(zip_path, 'r') as zip_ref:
                 zip_ref.extractall(tmpdir)
 
-            shp_files = [os.path.join(dp, f) for dp, dn, filenames in os.walk(tmpdir) for f in filenames if f.endswith('.shp')]
+            shp_files = [
+                os.path.join(dp, f)
+                for dp, dn, filenames in os.walk(tmpdir)
+                if '__MACOSX' not in dp.split(os.sep)
+                for f in filenames
+                if f.lower().endswith('.shp') and not f.startswith('._') and not f.startswith('.')
+            ]
 
             if not shp_files:
                 flash('Nenhum arquivo .shp foi encontrado dentro do arquivo .zip enviado.', 'danger')
