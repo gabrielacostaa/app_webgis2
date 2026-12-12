@@ -3,7 +3,7 @@ document.addEventListener("DOMContentLoaded", function() {
     var map = L.map('map').setView([-23.00, -44.31], 11);
 
     // 1. Definição dos Mapas de Fundo (Basemaps 100% Gratuitos e sem Watermark)
-    var googleSat = L.tileLayer('http://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+    var googleSat = L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
         maxZoom: 20,
         subdomains:['mt0','mt1','mt2','mt3'],
         attribution: '&copy; Google Satellite'
@@ -211,7 +211,9 @@ document.addEventListener("DOMContentLoaded", function() {
                         .then(response => response.json())
                         .then(data => {
                             if (data.features && data.features.length > 0) {
-                                curadoriaClusterGroup = L.markerClusterGroup({ maxClusterRadius: 40 });
+                                curadoriaClusterGroup = (typeof L.markerClusterGroup === 'function')
+                                    ? L.markerClusterGroup({ maxClusterRadius: 40 })
+                                    : L.featureGroup();
 
                                 var geoJsonLayer = L.geoJSON(data, {
                                     pointToLayer: function (feature, latlng) {
@@ -415,7 +417,7 @@ document.addEventListener("DOMContentLoaded", function() {
                         .catch(err => console.error("Erro ao carregar ocorrências:", err))
                         .finally(() => {
                             this.disabled = false;
-                            curadoriaLabel.innerHTML = `<strong>Pontos de Deslizamento (Curadoria)</strong><br><small class="text-primary fw-semibold">Ocorrências Validadas (Pinos Azuis)</small>`;
+                            curadoriaLabel.innerHTML = `<div><strong class="text-white" style="font-size:12px;">Deslizamentos (Curadoria)</strong><br><small class="text-info fw-semibold" style="font-size:10px;">Ocorrências Oficiais (Pinos Azuis)</small></div>`;
                         });
                 } else {
                     if (curadoriaClusterGroup) {
