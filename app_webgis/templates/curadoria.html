@@ -9,7 +9,7 @@
                     <h4 class="fw-bold mb-1 d-flex align-items-center gap-2">
                         <i class="bi bi-shield-check text-cyan fs-4"></i> Painel de Curadoria e Controle Científico
                     </h4>
-                    <p class="text-light opacity-75 small mb-0">Avaliação, validação técnica, exportação e gerenciamento de ocorrências registradas em Angra dos Reis</p>
+                    <p class="text-light opacity-75 small mb-0">Avaliação, validação técnica, exportação e gerenciamento de ocorrências registradas no Geoportal MOVMASSA</p>
                 </div>
                 <div class="d-flex gap-2 flex-wrap">
                     {% set is_admin_geral = (current_user.role_level == 'admin_geral') %}
@@ -302,8 +302,16 @@
                                                                 <input type="text" name="tipologia" class="form-control form-control-sm rounded-3" value="{{ sub.tipologia or 'Deslizamento de Encosta' }}">
                                                             </div>
                                                             <div class="col-md-4"><label class="form-label small fw-bold">Data do Evento</label><input type="date" name="data_evento" class="form-control form-control-sm rounded-3" value="{{ sub.data_evento or '' }}"></div>
-                                                            <div class="col-md-4"><label class="form-label small fw-bold">Bairro</label><input type="text" name="bairro" class="form-control form-control-sm rounded-3" value="{{ sub.bairro or '' }}"></div>
-                                                            <div class="col-md-4"><label class="form-label small fw-bold">Zona</label><input type="text" name="zona" class="form-control form-control-sm rounded-3" value="{{ sub.zona or 'Periourbana / Encosta' }}"></div>
+                                                            <div class="col-md-5"><label class="form-label small fw-bold">Município</label><input type="text" name="municipio" class="form-control form-control-sm rounded-3" value="{{ sub.municipio or 'Angra dos Reis' }}"></div>
+                                                            <div class="col-md-3"><label class="form-label small fw-bold">UF</label>
+                                                                <select name="uf" class="form-select form-select-sm rounded-3">
+                                                                    {% for uf_opt in brazil_ufs %}
+                                                                    <option value="{{ uf_opt }}" {% if uf_opt == (sub.uf or 'RJ') %}selected{% endif %}>{{ uf_opt }}</option>
+                                                                    {% endfor %}
+                                                                </select>
+                                                            </div>
+                                                            <div class="col-md-6"><label class="form-label small fw-bold">Bairro</label><input type="text" name="bairro" class="form-control form-control-sm rounded-3" value="{{ sub.bairro or '' }}"></div>
+                                                            <div class="col-md-6"><label class="form-label small fw-bold">Zona</label><input type="text" name="zona" class="form-control form-control-sm rounded-3" value="{{ sub.zona or 'Periourbana / Encosta' }}"></div>
                                                             <div class="col-md-6"><label class="form-label small fw-bold">Latitude (WGS84)</label><input type="text" name="lat" class="form-control form-control-sm rounded-3" value="{{ sub.lat or '' }}"></div>
                                                             <div class="col-md-6"><label class="form-label small fw-bold">Longitude (WGS84)</label><input type="text" name="lng" class="form-control form-control-sm rounded-3" value="{{ sub.lng or '' }}"></div>
                                                             <div class="col-md-4"><label class="form-label small fw-bold">Tel/Celular (DDD)</label><input type="text" name="telefone_contato" class="form-control form-control-sm rounded-3" value="{{ sub.telefone_contato or '' }}"></div>

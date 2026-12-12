@@ -143,9 +143,29 @@
                         <input type="text" name="title" class="form-control form-control-sm rounded-3" placeholder="Ex: Deslizamento Morro do Carmo" required>
                     </div>
                     <div class="row">
-                        <div class="col-12 mb-2">
+                        <div class="col-md-4 mb-2">
                             <label class="form-label fw-semibold small">Data do Evento</label>
                             <input type="date" name="data_evento" class="form-control form-control-sm rounded-3">
+                        </div>
+                        <div class="col-md-5 mb-2">
+                            <label class="form-label fw-semibold small">Município da Ocorrência <span class="text-danger">*</span></label>
+                            <input type="text" name="municipio" list="listMunicipiosOcorrencia" class="form-control form-control-sm rounded-3"
+                                   placeholder="Ex: Angra dos Reis"
+                                   value="{{ current_user.municipio if (current_user.is_authenticated and current_user.municipio) else 'Angra dos Reis' }}" required>
+                            <datalist id="listMunicipiosOcorrencia">
+                                {% for mun in rj_municipalities %}
+                                <option value="{{ mun }}">
+                                {% endfor %}
+                            </datalist>
+                        </div>
+                        <div class="col-md-3 mb-2">
+                            <label class="form-label fw-semibold small">UF <span class="text-danger">*</span></label>
+                            <select name="uf" class="form-select form-select-sm rounded-3" required>
+                                {% set default_uf = current_user.uf if (current_user.is_authenticated and current_user.uf) else 'RJ' %}
+                                {% for uf_opt in brazil_ufs %}
+                                <option value="{{ uf_opt }}" {% if uf_opt == default_uf %}selected{% endif %}>{{ uf_opt }}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                         <div class="col-6 mb-3">
                             <label class="form-label fw-semibold small">📸 Fotos (Até 5 fotos)</label>

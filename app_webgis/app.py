@@ -260,6 +260,38 @@ def get_client_ip():
         return request.headers.get('X-Real-IP').strip()
     return request.remote_addr or '127.0.0.1'
 
+INSTITUTIONAL_LEVEL_KEYWORDS = ('admin_geral', 'nacional', 'estadual', 'municipal', 'org')
+
+def is_institutional_level(role_level, role=''):
+    """Retorna True se o perfil pertence a agente/gestor institucional (Defesa Civil, Org ou Admin)."""
+    rl = (role_level or '').strip().lower()
+    r = (role or '').strip().lower()
+    if r in ('admin', 'org'):
+        return True
+    return any(k in rl for k in INSTITUTIONAL_LEVEL_KEYWORDS)
+
+def is_institutional_user(user):
+    """Retorna True se o usuário autenticado é agente ou gestor institucional (não cidadão comum)."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    return is_institutional_level(getattr(user, 'role_level', ''), getattr(user, 'role', ''))
+
+def get_esfera_from_level(role_level, role=''):
+    """Determina a esfera federativa responsável ('municipal', 'estadual', 'nacional' ou 'org') pelo perfil."""
+    rl = (role_level or '').strip().lower()
+    r = (role or '').strip().lower()
+    if 'nacional' in rl or rl == 'admin_geral':
+        return 'nacional'
+    if 'estadual' in rl:
+        return 'estadual'
+    if 'municipal' in rl:
+        return 'municipal'
+    if r == 'org' or 'org' in rl:
+        return 'org'
+    if r == 'admin':
+        return 'nacional'
+    return 'municipal'
+
 def upgrade_db():
     conn = get_db_connection()
     is_pg = getattr(conn, 'is_postgres', False)
@@ -699,6 +731,27 @@ def upgrade_db():
 
     try:
         conn.execute("UPDATE submissions SET esfera_responsavel = 'municipal' WHERE esfera_responsavel IS NULL OR esfera_responsavel = ''")
+        conn.execute("""
+            UPDATE submissions
+            SET esfera_responsavel = 'nacional'
+            WHERE status = 'pendente'
+              AND (motivo_escalacao IS NULL OR motivo_escalacao = '')
+              AND LOWER(COALESCE(responsavel_nivel, '')) LIKE '%nacional%'
+        """)
+        conn.execute("""
+            UPDATE submissions
+            SET esfera_responsavel = 'estadual'
+            WHERE status = 'pendente'
+              AND (motivo_escalacao IS NULL OR motivo_escalacao = '')
+              AND LOWER(COALESCE(responsavel_nivel, '')) LIKE '%estadual%'
+        """)
+        conn.execute("""
+            UPDATE submissions
+            SET esfera_responsavel = 'org'
+            WHERE status = 'pendente'
+              AND (motivo_escalacao IS NULL OR motivo_escalacao = '')
+              AND (LOWER(COALESCE(responsavel_nivel, '')) = 'org' OR LOWER(COALESCE(responsavel_nivel, '')) LIKE '%_org')
+        """)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1225,7 +1278,7 @@ def index():
     conn = get_db_connection()
     layers = conn.execute('SELECT * FROM layers WHERE is_active = 1').fetchall()
     conn.close()
-    return render_template('index.html', layers=layers)
+    return render_template('index.html', layers=layers, rj_municipalities=RJ_MUNICIPALITIES, brazil_ufs=BRAZIL_UFS)
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -1540,12 +1593,16 @@ def upload_file():
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
         
+        esfera_val = get_esfera_from_level(current_user.role_level, current_user.role) if is_institutional_user(current_user) else 'municipal'
+        municipio_val = getattr(current_user, 'municipio', 'Angra dos Reis') or 'Angra dos Reis'
+        uf_val = getattr(current_user, 'uf', 'RJ') or 'RJ'
+
         conn = get_db_connection()
         conn.execute('''
-            INSERT INTO submissions (user_id, title, description, filename, responsavel_nome, responsavel_cpf, responsavel_matricula, responsavel_nivel, origem)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO submissions (user_id, title, description, filename, municipio, uf, esfera_responsavel, responsavel_nome, responsavel_cpf, responsavel_matricula, responsavel_nivel, origem)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
-            current_user.id, title, description, filename,
+            current_user.id, title, description, filename, municipio_val, uf_val, esfera_val,
             current_user.nome_completo or current_user.username,
             current_user.cpf or 'N/A',
             current_user.matricula or 'N/A',
@@ -1629,6 +1686,10 @@ def upload_point():
         
     municipio_val = request.form.get('municipio', '').strip() or (getattr(current_user, 'municipio', 'Angra dos Reis') if current_user.is_authenticated else 'Angra dos Reis')
     uf_val = request.form.get('uf', '').strip().upper() or (getattr(current_user, 'uf', 'RJ') if current_user.is_authenticated else 'RJ')
+    if is_institutional_user(current_user):
+        esfera_val = get_esfera_from_level(current_user.role_level, current_user.role)
+    else:
+        esfera_val = 'municipal'
 
     conn = get_db_connection()
     cur = conn.execute('''
@@ -1637,7 +1698,7 @@ def upload_point():
             origem, responsavel_nome, responsavel_cpf, responsavel_matricula, responsavel_nivel,
             telefone_contato, email_contato, ip_origem, esfera_responsavel
         ) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'municipal')
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (
         user_id, title or 'Ocorrência Reportada em Campo', description, 'point', lat, lng, media_filename, media_json_str, '', data_evento, municipio_val, uf_val,
         'Curadoria',
@@ -1647,7 +1708,8 @@ def upload_point():
         role_lvl,
         telefone_contato,
         email_contato,
-        client_ip
+        client_ip,
+        esfera_val
     ))
     sub_id = getattr(cur, 'lastrowid', None)
     if not sub_id:
@@ -1690,8 +1752,8 @@ def upload_point():
 @app.route('/upload_shapefile_bulk', methods=['POST'])
 @login_required
 def upload_shapefile_bulk():
-    if current_user.role not in ['admin', 'org']:
-        flash('Apenas Administradores e Organizações podem enviar nuvens de pontos em Shapefile.', 'danger')
+    if not is_institutional_user(current_user):
+        flash('Apenas Agentes, Gestores da Defesa Civil e Organizações podem enviar nuvens de pontos em Shapefile.', 'danger')
         return redirect(url_for('index'))
 
     if 'shapefile_zip' not in request.files:
@@ -1729,6 +1791,10 @@ def upload_shapefile_bulk():
             if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
                 gdf = gdf.to_crs(epsg=4326)
 
+            esfera_val = get_esfera_from_level(current_user.role_level, current_user.role)
+            default_mun = getattr(current_user, 'municipio', 'Angra dos Reis') or 'Angra dos Reis'
+            default_uf = getattr(current_user, 'uf', 'RJ') or 'RJ'
+
             conn = get_db_connection()
             count = 0
             for idx, row in gdf.iterrows():
@@ -1746,17 +1812,19 @@ def upload_shapefile_bulk():
                 title = row.get('title') or row.get('NOME') or row.get('DESCRICAO') or f"Ponto Deslizamento #{idx+1}"
                 desc = row.get('description') or row.get('OBS') or f"Ponto importado em lote via Shapefile por {current_user.nome_completo or current_user.username}"
                 tipologia = row.get('tipologia') or row.get('TIPO') or "Deslizamento de Encosta"
+                mun_row = row.get('municipio') or row.get('MUNICIPIO') or row.get('CIDADE') or default_mun
+                uf_row = row.get('uf') or row.get('UF') or row.get('ESTADO') or default_uf
 
                 conn.execute('''
                     INSERT INTO submissions (
                         user_id, title, description, submission_type, lat, lng, filename, status,
-                        origem, tipologia, municipio, uf,
+                        origem, tipologia, municipio, uf, esfera_responsavel,
                         responsavel_nome, responsavel_cpf, responsavel_matricula, responsavel_nivel
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     current_user.id, str(title), str(desc), 'point', float(lat), float(lng), '', 'pendente',
-                    'Curadoria', str(tipologia), 'Angra dos Reis', 'RJ',
+                    'Curadoria', str(tipologia), str(mun_row).strip() or default_mun, str(uf_row).strip().upper() or default_uf, esfera_val,
                     current_user.nome_completo or current_user.username,
                     current_user.cpf or 'N/A',
                     current_user.matricula or 'N/A',
@@ -1778,8 +1846,8 @@ def upload_shapefile_bulk():
 @app.route('/upload_bulk_csv', methods=['POST'])
 @login_required
 def upload_bulk_csv():
-    if current_user.role not in ['admin', 'org']:
-        flash('Acesso negado: apenas Administradores e Organizações podem enviar arquivos em lote.', 'danger')
+    if not is_institutional_user(current_user):
+        flash('Acesso negado: apenas Agentes, Gestores da Defesa Civil e Organizações podem enviar arquivos em lote.', 'danger')
         return redirect(url_for('index'))
 
     responsavel_nome = request.form.get('responsavel_nome', '').strip() or current_user.nome_completo or current_user.username
@@ -1923,23 +1991,26 @@ def upload_bulk_csv():
                     else:
                         continue
 
+                esfera_val = get_esfera_from_level(current_user.role_level, current_user.role)
+                default_mun = getattr(current_user, 'municipio', 'Angra dos Reis') or 'Angra dos Reis'
+                default_uf = getattr(current_user, 'uf', 'RJ') or 'RJ'
                 title = row.get('title') or row.get('titulo') or row.get('nome') or f"Ponto Ocorrência CSV #{idx+1}"
                 tipologia = row.get('tipologia') or row.get('tipo') or "Deslizamento de Encosta"
                 bairro = row.get('bairro') or row.get('local') or "Não Informado"
-                municipio = row.get('municipio') or "Angra dos Reis"
-                uf = row.get('uf') or "RJ"
+                municipio = row.get('municipio') or row.get('MUNICIPIO') or default_mun
+                uf = row.get('uf') or row.get('UF') or default_uf
                 data_evento = row.get('data') or row.get('data_evento') or row.get('data_ocorrencia') or ""
                 description = row.get('descricao') or row.get('description') or row.get('obs') or f"Ponto importado em lote via arquivo CSV por {responsavel_nome}."
 
                 conn.execute('''
                     INSERT INTO submissions (
                         user_id, title, description, submission_type, lat, lng, filename, status,
-                        origem, tipologia, municipio, uf, bairro, data_evento,
+                        origem, tipologia, municipio, uf, bairro, data_evento, esfera_responsavel,
                         responsavel_nome, responsavel_cpf, responsavel_matricula, responsavel_nivel
-                    ) VALUES (?, ?, ?, 'point', ?, ?, '', 'pendente', 'Curadoria', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, 'point', ?, ?, '', 'pendente', 'Curadoria', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     current_user.id, str(title), str(description), float(lat), float(lng),
-                    str(tipologia), str(municipio), str(uf), str(bairro), str(data_evento),
+                    str(tipologia), str(municipio).strip() or default_mun, str(uf).strip().upper() or default_uf, str(bairro), str(data_evento), esfera_val,
                     responsavel_nome, responsavel_cpf,
                     current_user.matricula or 'N/A',
                     current_user.role_level or current_user.role
@@ -2002,15 +2073,8 @@ def get_occurrences():
 
         media_urls = [url_for('serve_layer', filename=fn) for fn in m_list if fn]
         primary_media_url = media_urls[0] if media_urls else None
-        is_admin_geral = current_user.is_authenticated and (current_user.role_level == 'admin_geral')
-        is_gestor = current_user.is_authenticated and (current_user.role in ['admin', 'org'] or getattr(current_user, 'funcao', 'agente') in ['gestor', 'gestor_agente'])
-        is_owner = current_user.is_authenticated and (current_user.id == p['user_id'])
-        sub_sphere = p_dict.get('responsavel_nivel') or p_dict.get('u_role_level') or ''
-        u_sphere = (getattr(current_user, 'role_level', '') or '').replace('agente_', 'admin_')
-        s_sphere = sub_sphere.replace('agente_', 'admin_')
-        is_same_sphere = bool(u_sphere and u_sphere == s_sphere)
-
-        can_delete = is_admin_geral or (is_gestor and is_same_sphere) or is_owner
+        perms_map = check_curadoria_permissions(p_dict, current_user) if current_user.is_authenticated else {'can_delete': False}
+        can_delete = perms_map['can_delete']
         
         props = {
             "id": p['id'],
@@ -2302,26 +2366,52 @@ def api_blockchain_ledger():
 def check_curadoria_permissions(sub, user):
     """
     Determina permissões hierárquicas de Curadoria para o usuário sobre a submissão.
-    Hierarquia:
-      1. Esfera Municipal: Defesa Civil do Município da ocorrência (Angra dos Reis, Rio de Janeiro, Petrópolis, etc.)
-         - Se indisponível, apenas o GESTOR Municipal pode escalar para a Defesa Civil Estadual.
-      2. Esfera Estadual: Defesa Civil Estadual do Estado da ocorrência (ex: RJ, SP, etc.)
-         - Se indisponível, apenas o GESTOR Estadual pode escalar para a Defesa Civil Nacional.
-      3. Esfera Nacional: Defesa Civil Nacional (Governo Federal).
-      4. Admin Geral: Acesso e autoridade plena de curadoria e escalação em qualquer nível.
+    Regras:
+      - Ocorrência cadastrada por AGENTE ou GESTOR institucional (Defesa Civil Municipal, Estadual,
+        Nacional, Organização Parceira ou Admin Geral):
+          * O próprio agente/gestor que cadastrou (e os membros da sua esfera/jurisdição)
+            tem autonomia direta para realizar a curadoria (aprovar, rejeitar, editar e gerenciar),
+            independentemente do município do ponto.
+      - Ocorrência cadastrada por CIDADÃO COMUM ou VISITANTE:
+          * Segue estritamente a hierarquia federativa do município/UF da ocorrência:
+            1. Esfera Municipal: Defesa Civil Municipal do município da ocorrência.
+               - Se indisponível, apenas o GESTOR Municipal pode escalar para a Defesa Civil Estadual.
+            2. Esfera Estadual: Defesa Civil Estadual do Estado da ocorrência (após escalação).
+               - Se indisponível, apenas o GESTOR Estadual pode escalar para a Defesa Civil Nacional.
+            3. Esfera Nacional: Defesa Civil Nacional (Governo Federal).
+            4. Admin Geral: Acesso e autoridade plena em qualquer nível.
     """
     sub_dict = dict(sub) if sub else {}
     sub_esfera = (sub_dict.get('esfera_responsavel') or 'municipal').strip().lower()
     sub_municipio = (sub_dict.get('municipio') or 'Angra dos Reis').strip()
     sub_uf = (sub_dict.get('uf') or 'RJ').strip()
-    sub_status = sub_dict.get('status', 'pendente')
+    sub_status = (sub_dict.get('status') or 'pendente').strip().lower()
     sub_user_id = sub_dict.get('user_id')
+    sub_motivo_escalacao = (sub_dict.get('motivo_escalacao') or '').strip()
 
-    u_role_level = getattr(user, 'role_level', 'user') or 'user'
-    u_funcao = getattr(user, 'funcao', 'agente') or 'agente'
-    is_admin_geral = (u_role_level == 'admin_geral' or (getattr(user, 'role', '') == 'admin' and 'municipal' not in u_role_level and 'estadual' not in u_role_level and 'nacional' not in u_role_level))
-    is_gestor = (getattr(user, 'role', '') in ['admin', 'org'] or u_funcao in ['gestor', 'gestor_agente'])
-    is_owner = (user.id == sub_user_id) if (getattr(user, 'is_authenticated', False) and sub_user_id) else False
+    sub_resp_nivel = (sub_dict.get('responsavel_nivel') or sub_dict.get('u_role_level') or '').strip()
+    sub_is_institutional = is_institutional_level(sub_resp_nivel)
+    sub_author_municipio = (sub_dict.get('u_municipio') or sub_municipio).strip()
+    sub_author_uf = (sub_dict.get('u_uf') or sub_uf).strip()
+
+    # Corrige em memória registros antigos não escalados cuja esfera havia sido gravada como 'municipal'
+    if not sub_motivo_escalacao and sub_esfera == 'municipal' and sub_is_institutional:
+        derived_esfera = get_esfera_from_level(sub_resp_nivel)
+        if derived_esfera != 'municipal':
+            sub_esfera = derived_esfera
+
+    u_role = (getattr(user, 'role', '') or '').strip().lower()
+    u_role_level = (getattr(user, 'role_level', 'user') or 'user').strip().lower()
+    u_funcao = (getattr(user, 'funcao', 'agente') or 'agente').strip().lower()
+    u_is_institutional = is_institutional_user(user)
+    is_admin_geral = (u_role_level == 'admin_geral' or (u_role == 'admin' and 'municipal' not in u_role_level and 'estadual' not in u_role_level and 'nacional' not in u_role_level))
+    is_gestor = (u_role in ['admin', 'org'] or u_funcao in ['gestor', 'gestor_agente'])
+    is_owner = (
+        getattr(user, 'is_authenticated', False)
+        and sub_user_id is not None
+        and user.id == sub_user_id
+        and sub_resp_nivel.lower() != 'visitante'
+    )
     u_municipio = (getattr(user, 'municipio', 'Angra dos Reis') or 'Angra dos Reis').strip()
     u_uf = (getattr(user, 'uf', 'RJ') or 'RJ').strip()
 
@@ -2333,33 +2423,53 @@ def check_curadoria_permissions(sub, user):
     current_tier_label = ""
 
     if sub_esfera == 'municipal':
-        current_tier_label = f"Municipal ({sub_municipio})"
+        tier_city = sub_author_municipio if (sub_is_institutional and not sub_motivo_escalacao) else sub_municipio
+        current_tier_label = f"Municipal ({tier_city})"
     elif sub_esfera == 'estadual':
-        current_tier_label = f"Estadual ({sub_uf})"
+        tier_uf = sub_author_uf if (sub_is_institutional and not sub_motivo_escalacao) else sub_uf
+        current_tier_label = f"Estadual ({tier_uf})"
+    elif sub_esfera == 'org':
+        current_tier_label = "Organização Parceira"
     else:
         current_tier_label = "Nacional (Brasil)"
 
-    # Competência federativa atual para aprovar / escalar (durante o estado pendente)
+    # Competência atual para aprovar / escalar (durante o estado pendente)
     current_tier_matches = False
     if is_admin_geral:
         current_tier_matches = True
+    elif u_is_institutional and sub_is_institutional and is_owner and not sub_motivo_escalacao:
+        # Agente ou Gestor autenticado sempre pode curar o ponto que cadastrou
+        current_tier_matches = True
     elif sub_esfera == 'municipal':
-        matches_city = (u_municipio.lower() == sub_municipio.lower())
+        target_city = sub_author_municipio if (sub_is_institutional and not sub_motivo_escalacao) else sub_municipio
+        matches_city = (u_municipio.lower() == target_city.lower())
         if 'municipal' in u_role_level and matches_city:
             current_tier_matches = True
         else:
-            is_waiting_reason = f"Aguardando validação da Defesa Civil Municipal de {sub_municipio}."
+            is_waiting_reason = f"Aguardando validação da Defesa Civil Municipal de {target_city}."
     elif sub_esfera == 'estadual':
-        matches_uf = (u_uf.upper() == sub_uf.upper())
+        target_uf = sub_author_uf if (sub_is_institutional and not sub_motivo_escalacao) else sub_uf
+        matches_uf = (u_uf.upper() == target_uf.upper())
         if 'estadual' in u_role_level and matches_uf:
             current_tier_matches = True
         else:
-            is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({sub_uf}) após escalação municipal."
+            if sub_motivo_escalacao:
+                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({target_uf}) após escalação municipal."
+            else:
+                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({target_uf})."
+    elif sub_esfera == 'org':
+        if u_role == 'org' or 'org' in u_role_level:
+            current_tier_matches = True
+        else:
+            is_waiting_reason = "Aguardando validação da Organização Técnica responsável."
     elif sub_esfera == 'nacional':
         if 'nacional' in u_role_level:
             current_tier_matches = True
         else:
-            is_waiting_reason = "Aguardando validação da Defesa Civil Nacional (Governo Federal) após escalação."
+            if sub_motivo_escalacao:
+                is_waiting_reason = "Aguardando validação da Defesa Civil Nacional (Governo Federal) após escalação."
+            else:
+                is_waiting_reason = "Aguardando validação da Defesa Civil Nacional (Governo Federal)."
 
     if sub_status == 'pendente':
         if current_tier_matches:
@@ -2375,15 +2485,18 @@ def check_curadoria_permissions(sub, user):
                     target_tier_name = "Defesa Civil Nacional (Governo Federal)"
 
     # Competência de Curadoria e Edição do Dicionário de Dados:
-    # "a edição dos dados no dicionário de dados deve ser feita por quem aprova o dado"
     # - Enquanto pendente: quem tem a competência atual para validar / aprovar
-    # - Após aprovado: a Defesa Civil competente (Nacional em todo Brasil, Estadual na sua UF, Municipal no seu município, ou Admin Geral)
+    # - Após aprovado: o autor institucional, a Defesa Civil competente (Nacional, Estadual na UF, Municipal no município) ou Admin Geral
     can_curate = False
     if is_admin_geral or ('nacional' in u_role_level):
         can_curate = True
-    elif 'estadual' in u_role_level and (u_uf.upper() == sub_uf.upper()):
+    elif u_is_institutional and sub_is_institutional and is_owner:
         can_curate = True
-    elif 'municipal' in u_role_level and (u_municipio.lower() == sub_municipio.lower()):
+    elif 'estadual' in u_role_level and (u_uf.upper() == sub_uf.upper() or (sub_is_institutional and sub_author_uf.upper() == u_uf.upper())):
+        can_curate = True
+    elif 'municipal' in u_role_level and (u_municipio.lower() == sub_municipio.lower() or (sub_is_institutional and sub_author_municipio.lower() == u_municipio.lower())):
+        can_curate = True
+    elif (u_role == 'org' or 'org' in u_role_level) and (is_owner or sub_esfera == 'org'):
         can_curate = True
 
     if sub_status == 'pendente':
@@ -2391,7 +2504,7 @@ def check_curadoria_permissions(sub, user):
     else:
         can_edit = can_curate
 
-    can_delete = is_admin_geral or (is_gestor and can_curate)
+    can_delete = is_admin_geral or (is_gestor and can_curate) or (u_is_institutional and sub_is_institutional and is_owner)
 
     return {
         'sub_esfera': sub_esfera,
@@ -2440,7 +2553,7 @@ def curadoria():
         r_dict.update(perms)
         submissions.append(r_dict)
     
-    return render_template('curadoria.html', submissions=submissions)
+    return render_template('curadoria.html', submissions=submissions, rj_municipalities=RJ_MUNICIPALITIES, brazil_ufs=BRAZIL_UFS)
 
 @app.route('/curadoria/escalate/<int:sub_id>', methods=['POST'])
 @login_required
@@ -2582,7 +2695,10 @@ def curadoria_update(sub_id):
         WHERE id = ?
     ''', (
         f.get('title'), f.get('description'), f.get('data_evento'), f.get('tipologia'),
-        f.get('id_pais', 'Brasil'), f.get('uf', 'RJ'), f.get('municipio', 'Angra dos Reis'), f.get('bairro'), f.get('lat'), f.get('lng'),
+        f.get('id_pais') or sub['id_pais'] or 'Brasil',
+        (f.get('uf') or sub['uf'] or 'RJ').strip().upper(),
+        (f.get('municipio') or sub['municipio'] or 'Angra dos Reis').strip(),
+        f.get('bairro'), f.get('lat'), f.get('lng'),
         f.get('zona'), f.get('area_u_habitacoes'), f.get('perc_area_atu'), f.get('area_ar'), f.get('area_rm'), f.get('perc_area_atr'),
         
         f.get('clima_vento'), f.get('clima_precipitacao_evento'), f.get('clima_pressao'), f.get('clima_temperatura'),
