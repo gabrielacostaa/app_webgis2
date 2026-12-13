@@ -64,6 +64,72 @@
             </div>
         </div>
 
+        <!-- SEÇÃO: MONITORAMENTO DE CHUVA (TEMPO REAL + GEE ERA5-LAND) -->
+        <div class="glass-section">
+            <div class="glass-section-title">
+                <span><i class="bi bi-cloud-rain-heavy-fill text-info me-1"></i> MONITORAMENTO DE CHUVA</span>
+                <span class="badge bg-info-subtle text-info rounded-pill px-2 py-0.5" style="font-size: 9px;">GEE / Radar</span>
+            </div>
+
+            <!-- Camada 1: Radar Meteorológico em Tempo Real -->
+            <div class="gis-layer-item mb-1.5">
+                <label class="form-check-label mb-0 cursor-pointer" for="layer_rain_radar">
+                    <div>
+                        <strong class="text-white" style="font-size: 11.5px;">Radar de Chuva (Tempo Real)</strong><br>
+                        <small id="radarStatusLabel" class="text-info" style="font-size: 9.5px;">Chuva acontecendo agora (RainViewer)</small>
+                    </div>
+                </label>
+                <input class="form-check-input ms-2" type="checkbox" id="layer_rain_radar">
+            </div>
+
+            <!-- Camada 2: Reanálise ECMWF ERA5-Land via Google Earth Engine -->
+            <div class="gis-layer-item mb-1">
+                <label class="form-check-label mb-0 cursor-pointer" for="layer_rain_era5">
+                    <div>
+                        <strong class="text-white" style="font-size: 11.5px;">Chuva Reanálise ERA5-Land (GEE)</strong><br>
+                        <small id="era5StatusLabel" class="text-white-50" style="font-size: 9.5px;">ECMWF / Google Earth Engine (mm)</small>
+                    </div>
+                </label>
+                <input class="form-check-input ms-2" type="checkbox" id="layer_rain_era5">
+            </div>
+
+            <!-- Controles da Camada ERA5-Land (aparecem quando ativada) -->
+            <div id="era5ControlsBox" class="d-none mt-1.5 p-2 rounded-3" style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(56, 189, 248, 0.25);">
+                <div class="mb-1.5">
+                    <label class="form-label text-white-50 mb-0.5" style="font-size: 10px;">Período de Acumulado (ERA5-Land)</label>
+                    <select id="era5ModeSelect" class="form-select form-select-sm" style="font-size: 11px;">
+                        <option value="latest_5d" selected>Acumulado 5 dias (mais recente)</option>
+                        <option value="latest_10d">Acumulado 10 dias (mais recente)</option>
+                        <option value="latest_1d">Último dia disponível (24h)</option>
+                        <option value="custom">Período personalizado (data evento)</option>
+                    </select>
+                </div>
+
+                <div id="era5CustomDates" class="d-none row g-1 mb-1.5">
+                    <div class="col-6">
+                        <label class="form-label text-white-50 mb-0" style="font-size: 9.5px;">Início</label>
+                        <input type="date" id="era5StartDate" class="form-control form-control-sm" style="font-size: 10.5px;">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label text-white-50 mb-0" style="font-size: 9.5px;">Fim</label>
+                        <input type="date" id="era5EndDate" class="form-control form-control-sm" style="font-size: 10.5px;">
+                    </div>
+                    <div class="col-12 mt-1">
+                        <button type="button" id="btnReloadEra5" class="btn btn-info btn-sm w-100 py-0.5 fw-bold text-dark" style="font-size: 10.5px;">
+                            <i class="bi bi-arrow-clockwise me-1"></i> Carregar Período no GEE
+                        </button>
+                    </div>
+                </div>
+
+                <div class="d-flex align-items-center justify-content-between gap-2">
+                    <span class="text-white-50" style="font-size: 10px;">Opacidade</span>
+                    <input type="range" id="era5OpacityRange" min="0.2" max="1" step="0.1" value="0.7" class="form-range flex-grow-1" style="height: 14px;">
+                    <span id="era5OpacityVal" class="text-info fw-semibold" style="font-size: 10px;">70%</span>
+                </div>
+                <div id="era5FeedbackMsg" class="mt-1" style="font-size: 10px;"></div>
+            </div>
+        </div>
+
         <!-- SEÇÃO: CADASTRAR & IMPORTAR -->
         <div class="glass-section">
             <div class="glass-section-title">

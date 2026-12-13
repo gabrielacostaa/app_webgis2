@@ -1,0 +1,330 @@
+"""
+Módulo de Precipitação em Tempo Real (Radar Meteorológico) e Reanálise ERA5-Land
+via API oficial do Google Earth Engine (ECMWF/ERA5_LAND/DAILY_AGGR).
+"""
+import os
+import json
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+_GEE_INITIALIZED = False
+_GEE_INIT_ERROR = None
+_GEE_PROJECT_ID = None
+_GEE_CLIENT_EMAIL = None
+
+_ERA5_TILE_CACHE = {}   # key -> (expires_at, payload_dict)
+_RADAR_CACHE = {'expires_at': 0, 'payload': None}
+
+ERA5_DATASET = 'ECMWF/ERA5_LAND/DAILY_AGGR'
+ERA5_PALETTE = [
+    '#e0f2fe',  # 0.5 mm - chuva muito fraca
+    '#7dd3fc',  # chuva fraca
+    '#38bdf8',  # moderada
+    '#0284c7',  # moderada-forte
+    '#1d4ed8',  # forte
+    '#7c3aed',  # muito forte
+    '#db2777',  # severa
+    '#dc2626',  # extrema
+]
+
+
+def _find_gee_credentials():
+    """
+    Procura credenciais de Service Account do Google Earth Engine em:
+      1. Variável de ambiente GEE_SERVICE_ACCOUNT_JSON (conteúdo JSON direto)
+      2. Variável de ambiente GEE_KEY_FILE (caminho do arquivo .json)
+      3. Arquivo gee-key.json em locais padrão do servidor (/home/ubuntu/movmassa, app_webgis, raiz)
+    Retorna (email, key_data_or_path, is_json_str, project_id) ou None.
+    """
+    env_json = (os.environ.get('GEE_SERVICE_ACCOUNT_JSON') or '').strip()
+    if env_json:
+        try:
+            data = json.loads(env_json)
+            email = data.get('client_email')
+            project_id = os.environ.get('GEE_PROJECT_ID') or data.get('project_id')
+            if email:
+                return email, env_json, True, project_id
+        except Exception as e:
+            return None, f'JSON inválido em GEE_SERVICE_ACCOUNT_JSON: {e}', False, None
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.environ.get('GEE_KEY_FILE', '').strip(),
+        '/home/ubuntu/movmassa/gee-key.json',
+        os.path.join(base_dir, 'gee-key.json'),
+        os.path.join(base_dir, '..', 'gee-key.json'),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                email = data.get('client_email')
+                project_id = os.environ.get('GEE_PROJECT_ID') or data.get('project_id')
+                if email:
+                    return email, path, False, project_id
+            except Exception as e:
+                return None, f'Erro ao ler chave GEE ({path}): {e}', False, None
+
+    return None, None, False, None
+
+
+def init_gee(force=False):
+    """Inicializa o cliente Python do Google Earth Engine usando Service Account."""
+    global _GEE_INITIALIZED, _GEE_INIT_ERROR, _GEE_PROJECT_ID, _GEE_CLIENT_EMAIL
+
+    if _GEE_INITIALIZED and not force:
+        return True, None
+
+    try:
+        import ee
+    except ImportError:
+        _GEE_INIT_ERROR = 'Biblioteca earthengine-api não instalada no servidor.'
+        return False, _GEE_INIT_ERROR
+
+    email, key_ref, is_json_str, project_id = _find_gee_credentials()
+    if not email:
+        _GEE_INIT_ERROR = key_ref or 'Chave de Conta de Serviço do Google Earth Engine (gee-key.json) ainda não configurada no servidor.'
+        return False, _GEE_INIT_ERROR
+
+    try:
+        if is_json_str:
+            credentials = ee.ServiceAccountCredentials(email, key_data=key_ref)
+        else:
+            credentials = ee.ServiceAccountCredentials(email, key_file=key_ref)
+
+        if project_id:
+            ee.Initialize(credentials=credentials, project=project_id)
+        else:
+            ee.Initialize(credentials=credentials)
+
+        _GEE_INITIALIZED = True
+        _GEE_INIT_ERROR = None
+        _GEE_PROJECT_ID = project_id
+        _GEE_CLIENT_EMAIL = email
+        return True, None
+    except Exception as e:
+        _GEE_INITIALIZED = False
+        _GEE_INIT_ERROR = f'Falha ao autenticar no Google Earth Engine: {e}'
+        return False, _GEE_INIT_ERROR
+
+
+def get_gee_status():
+    ok, err = init_gee()
+    return {
+        'configured': ok,
+        'dataset': ERA5_DATASET,
+        'project_id': _GEE_PROJECT_ID,
+        'service_account': _GEE_CLIENT_EMAIL,
+        'error': err,
+    }
+
+
+def _resolve_era5_dates(ee_mod, mode, start_date_str=None, end_date_str=None):
+    """
+    Resolve (start_dt, end_dt_inclusive, days_count) para o dataset ERA5-Land Daily.
+    Para modos 'latest_*', consulta a data mais recente disponível no catálogo ERA5-Land no GEE.
+    """
+    mode = (mode or 'latest_5d').strip().lower()
+
+    if mode == 'custom' and start_date_str and end_date_str:
+        s_dt = datetime.strptime(start_date_str.strip(), '%Y-%m-%d')
+        e_dt = datetime.strptime(end_date_str.strip(), '%Y-%m-%d')
+        if e_dt < s_dt:
+            s_dt, e_dt = e_dt, s_dt
+        days = max((e_dt - s_dt).days + 1, 1)
+        if days > 60:
+            s_dt = e_dt - timedelta(days=59)
+            days = 60
+        return s_dt, e_dt, days
+
+    # Descobre a imagem mais recente disponível no ERA5-Land (latência típica 5-9 dias)
+    col = ee_mod.ImageCollection(ERA5_DATASET).select('total_precipitation_sum')
+    # Busca janela dos últimos 30 dias para achar rapidamente a imagem mais recente
+    today_utc = datetime.now(timezone.utc)
+    search_start = (today_utc - timedelta(days=40)).strftime('%Y-%m-%d')
+    latest_img = col.filterDate(search_start, (today_utc + timedelta(days=1)).strftime('%Y-%m-%d')).sort('system:time_start', False).first()
+    latest_ms = latest_img.get('system:time_start').getInfo()
+    if latest_ms:
+        e_dt = datetime.fromtimestamp(latest_ms / 1000.0, tz=timezone.utc).replace(tzinfo=None)
+    else:
+        e_dt = (today_utc - timedelta(days=7)).replace(tzinfo=None)
+
+    if mode == 'latest_1d':
+        days = 1
+    elif mode == 'latest_10d':
+        days = 10
+    else:
+        days = 5
+
+    s_dt = e_dt - timedelta(days=days - 1)
+    return s_dt, e_dt, days
+
+
+def get_era5_rain_tile(mode='latest_5d', start_date=None, end_date=None):
+    """
+    Gera e cacheia a URL de Tiles XYZ (Leaflet) do Google Earth Engine com a
+    precipitação acumulada (mm) da reanálise ECMWF ERA5-Land.
+    """
+    ok, err = init_gee()
+    if not ok:
+        return {
+            'configured': False,
+            'error': err,
+            'dataset': ERA5_DATASET,
+        }
+
+    cache_key = (mode or 'latest_5d', start_date or '', end_date or '')
+    now = time.time()
+    cached = _ERA5_TILE_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    try:
+        import ee
+
+        s_dt, e_dt, days = _resolve_era5_dates(ee, mode, start_date, end_date)
+        s_str = s_dt.strftime('%Y-%m-%d')
+        # filterDate no GEE tem data final exclusiva, então somamos +1 dia
+        e_excl_str = (e_dt + timedelta(days=1)).strftime('%Y-%m-%d')
+        e_incl_str = e_dt.strftime('%Y-%m-%d')
+
+        col = (
+            ee.ImageCollection(ERA5_DATASET)
+            .filterDate(s_str, e_excl_str)
+            .select('total_precipitation_sum')
+        )
+
+        # Converte metros -> milímetros (mm) e soma o período
+        rain_mm = col.sum().multiply(1000.0)
+        # Mantém transparente onde praticamente não choveu (< 0.5 mm)
+        rain_masked = rain_mm.updateMask(rain_mm.gte(0.5))
+
+        # Recorte suave para a América do Sul / Brasil (evita custo desnecessário global)
+        brazil_bbox = ee.Geometry.Rectangle([-74.5, -34.5, -34.0, 6.0])
+        rain_clipped = rain_masked.clip(brazil_bbox)
+
+        if days <= 1:
+            max_mm = 80
+        elif days <= 5:
+            max_mm = 200
+        elif days <= 10:
+            max_mm = 300
+        else:
+            max_mm = min(max(days * 25, 250), 600)
+
+        vis_params = {
+            'min': 0.5,
+            'max': max_mm,
+            'palette': ERA5_PALETTE,
+        }
+
+        map_id = rain_clipped.getMapId(vis_params)
+        tile_url = map_id['tile_fetcher'].url_format
+
+        payload = {
+            'configured': True,
+            'tile_url': tile_url,
+            'dataset': ERA5_DATASET,
+            'mode': mode,
+            'period_start': s_str,
+            'period_end': e_incl_str,
+            'days': days,
+            'min_mm': 0.5,
+            'max_mm': max_mm,
+            'palette': ERA5_PALETTE,
+        }
+        # Cache por 20 minutos (tokens de tile do GEE duram horas)
+        _ERA5_TILE_CACHE[cache_key] = (now + 1200, payload)
+        return payload
+    except Exception as e:
+        return {
+            'configured': True,
+            'error': f'Erro ao gerar camada ERA5-Land no Google Earth Engine: {e}',
+            'dataset': ERA5_DATASET,
+        }
+
+
+def query_era5_point(lat, lng, start_date, end_date):
+    """Consulta o valor exato de precipitação acumulada (mm) no ponto clicado via GEE ERA5-Land."""
+    ok, err = init_gee()
+    if not ok:
+        return {'configured': False, 'error': err}
+
+    try:
+        import ee
+        s_dt = datetime.strptime(start_date.strip(), '%Y-%m-%d')
+        e_dt = datetime.strptime(end_date.strip(), '%Y-%m-%d')
+        e_excl = (e_dt + timedelta(days=1)).strftime('%Y-%m-%d')
+
+        col = (
+            ee.ImageCollection(ERA5_DATASET)
+            .filterDate(s_dt.strftime('%Y-%m-%d'), e_excl)
+            .select('total_precipitation_sum')
+        )
+        rain_mm = col.sum().multiply(1000.0)
+        pt = ee.Geometry.Point([float(lng), float(lat)])
+        val = rain_mm.reduceRegion(
+            reducer=ee.Reducer.first(),
+            geometry=pt,
+            scale=11132,
+            bestEffort=True
+        ).get('total_precipitation_sum').getInfo()
+
+        return {
+            'configured': True,
+            'lat': float(lat),
+            'lng': float(lng),
+            'period_start': start_date,
+            'period_end': end_date,
+            'precipitation_mm': round(float(val), 2) if val is not None else 0.0,
+            'dataset': ERA5_DATASET,
+        }
+    except Exception as e:
+        return {'configured': True, 'error': str(e)}
+
+
+def get_realtime_radar_tile():
+    """
+    Consulta a API pública gratuita do RainViewer (radar meteorológico em tempo real)
+    com cache de 2 minutos e retorna a URL de tiles XYZ pronta para o Leaflet.
+    """
+    now = time.time()
+    if _RADAR_CACHE['payload'] and _RADAR_CACHE['expires_at'] > now:
+        return _RADAR_CACHE['payload']
+
+    try:
+        req = urllib.request.Request(
+            'https://api.rainviewer.com/public/weather-maps.json',
+            headers={'User-Agent': 'MOVMASSA-WebGIS/2.5 (contato@movmassa.com.br)'}
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+
+        host = data.get('host', 'https://tilecache.rainviewer.com')
+        past_frames = (data.get('radar') or {}).get('past') or []
+        if not past_frames:
+            return {'ok': False, 'error': 'Nenhum frame de radar disponível no momento.'}
+
+        latest = past_frames[-1]
+        ts = int(latest.get('time', 0))
+        path = latest.get('path', '')
+        # Esquema de cor 2 (Universal Blue) + smooth=1 + snow=1
+        tile_url = f"{host}{path}/256/{{z}}/{{x}}/{{y}}/2/1_1.png"
+
+        # Horário de Brasília (UTC-3)
+        brt_dt = datetime.fromtimestamp(ts, tz=timezone.utc) - timedelta(hours=3)
+        payload = {
+            'ok': True,
+            'tile_url': tile_url,
+            'timestamp_utc': ts,
+            'updated_brt': brt_dt.strftime('%d/%m/%Y %H:%M (BRT)'),
+            'updated_hhmm': brt_dt.strftime('%H:%M'),
+            'source': 'RainViewer Radar Meteorológico (Tempo Real)',
+        }
+        _RADAR_CACHE['payload'] = payload
+        _RADAR_CACHE['expires_at'] = now + 120
+        return payload
+    except Exception as e:
+        return {'ok': False, 'error': f'Erro ao consultar radar meteorológico: {e}'}

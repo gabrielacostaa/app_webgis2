@@ -17,9 +17,11 @@ from shapely.geometry import Point
 try:
     from pdf_generator import generate_occurrence_pdf
     import blockchain_engine
+    import gee_rain_engine
 except ImportError:
     from app_webgis.pdf_generator import generate_occurrence_pdf
     import app_webgis.blockchain_engine as blockchain_engine
+    import app_webgis.gee_rain_engine as gee_rain_engine
 
 # Detection of runtime environment (PyInstaller frozen or standard Python)
 if getattr(sys, 'frozen', False):
@@ -1696,6 +1698,37 @@ def profile():
     return render_template('profile.html')
 
 # --- API e Uploads ---
+
+@app.route('/api/rain/status')
+def api_rain_status():
+    return jsonify({
+        'gee': gee_rain_engine.get_gee_status(),
+        'radar': gee_rain_engine.get_realtime_radar_tile()
+    })
+
+@app.route('/api/rain/radar')
+def api_rain_radar():
+    res = gee_rain_engine.get_realtime_radar_tile()
+    return jsonify(res), (200 if res.get('ok') else 503)
+
+@app.route('/api/rain/era5')
+def api_rain_era5():
+    mode = request.args.get('mode', 'latest_5d').strip()
+    start_date = request.args.get('start_date', '').strip() or None
+    end_date = request.args.get('end_date', '').strip() or None
+    res = gee_rain_engine.get_era5_rain_tile(mode=mode, start_date=start_date, end_date=end_date)
+    return jsonify(res), (200 if res.get('tile_url') else (503 if not res.get('configured') else 500))
+
+@app.route('/api/rain/era5/point')
+def api_rain_era5_point():
+    lat = parse_coordinate_value(request.args.get('lat'))
+    lng = parse_coordinate_value(request.args.get('lng'))
+    start_date = request.args.get('start_date', '').strip()
+    end_date = request.args.get('end_date', '').strip()
+    if lat is None or lng is None or not start_date or not end_date:
+        return jsonify({'error': 'Parâmetros lat, lng, start_date e end_date são obrigatórios.'}), 400
+    res = gee_rain_engine.query_era5_point(lat, lng, start_date, end_date)
+    return jsonify(res), (200 if 'precipitation_mm' in res else 503)
 
 @app.route('/api/municipios/<uf>')
 def api_municipios_by_uf(uf):

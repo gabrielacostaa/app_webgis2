@@ -683,6 +683,266 @@ document.addEventListener("DOMContentLoaded", function() {
         })
         .catch(err => console.error("Erro ao buscar camadas:", err));
 
+    // =========================================================================
+    // MONITORAMENTO DE CHUVA: RADAR TEMPO REAL (RAINVIEWER) + GEE ERA5-LAND
+    // =========================================================================
+    const radarInput = document.getElementById('layer_rain_radar');
+    const radarStatusLabel = document.getElementById('radarStatusLabel');
+    let radarTileLayer = null;
+    let radarRefreshInterval = null;
+
+    function loadRadarLayer() {
+        if (!radarInput || !radarInput.checked) return;
+        if (radarStatusLabel) {
+            radarStatusLabel.innerHTML = '<span class="spinner-border spinner-border-sm text-info" style="width:9px;height:9px;"></span> Buscando radar em tempo real...';
+        }
+        fetch('/api/rain/radar')
+            .then(r => r.json())
+            .then(data => {
+                if (!radarInput.checked) return;
+                if (data && data.ok && data.tile_url) {
+                    if (radarTileLayer) {
+                        map.removeLayer(radarTileLayer);
+                        layerControl.removeLayer(radarTileLayer);
+                    }
+                    radarTileLayer = L.tileLayer(data.tile_url, {
+                        opacity: 0.72,
+                        maxZoom: 18,
+                        maxNativeZoom: 7,
+                        zIndex: 450,
+                        attribution: '&copy; RainViewer Radar'
+                    }).addTo(map);
+
+                    radarTileLayer._layerIdKey = 'rain_radar';
+                    radarTileLayer.legendHtml =
+                        '<div class="w-100">' +
+                            '<div class="fw-semibold mb-0.5"><i class="bi bi-broadcast text-info me-1"></i>Radar Chuva (Agora - ' + (data.updated_hhmm || '') + ')</div>' +
+                            '<div style="height:8px;border-radius:4px;background:linear-gradient(90deg,#7dd3fc,#0284c7,#facc15,#f97316,#dc2626,#9333ea);"></div>' +
+                            '<div class="d-flex justify-content-between" style="font-size:9px;opacity:0.85;"><span>Fraca</span><span>Moderada</span><span>Forte</span><span>Extrema</span></div>' +
+                        '</div>';
+                    activeLegendItems['rain_radar'] = radarTileLayer.legendHtml;
+                    updateDynamicLegend();
+                    layerControl.addOverlay(radarTileLayer, 'Radar de Chuva (Tempo Real)');
+
+                    if (radarStatusLabel) {
+                        radarStatusLabel.innerHTML = `<i class="bi bi-broadcast text-info me-1"></i>Atualizado às ${data.updated_hhmm || ''} (BRT)`;
+                    }
+                } else if (radarStatusLabel) {
+                    radarStatusLabel.innerHTML = `<span class="text-warning">${(data && data.error) || 'Radar indisponível no momento.'}</span>`;
+                }
+            })
+            .catch(() => {
+                if (radarStatusLabel) {
+                    radarStatusLabel.innerHTML = '<span class="text-warning">Erro de conexão com radar.</span>';
+                }
+            });
+    }
+
+    if (radarInput) {
+        radarInput.addEventListener('change', function() {
+            if (this.checked) {
+                loadRadarLayer();
+                radarRefreshInterval = setInterval(loadRadarLayer, 300000); // atualiza a cada 5 min
+            } else {
+                if (radarRefreshInterval) {
+                    clearInterval(radarRefreshInterval);
+                    radarRefreshInterval = null;
+                }
+                if (radarTileLayer) {
+                    delete activeLegendItems['rain_radar'];
+                    updateDynamicLegend();
+                    map.removeLayer(radarTileLayer);
+                    layerControl.removeLayer(radarTileLayer);
+                    radarTileLayer = null;
+                }
+                if (radarStatusLabel) {
+                    radarStatusLabel.textContent = 'Chuva acontecendo agora (RainViewer)';
+                }
+            }
+        });
+    }
+
+    // --- Camada ERA5-Land via Google Earth Engine ---
+    const era5Input = document.getElementById('layer_rain_era5');
+    const era5StatusLabel = document.getElementById('era5StatusLabel');
+    const era5ControlsBox = document.getElementById('era5ControlsBox');
+    const era5ModeSelect = document.getElementById('era5ModeSelect');
+    const era5CustomDates = document.getElementById('era5CustomDates');
+    const era5StartDate = document.getElementById('era5StartDate');
+    const era5EndDate = document.getElementById('era5EndDate');
+    const btnReloadEra5 = document.getElementById('btnReloadEra5');
+    const era5OpacityRange = document.getElementById('era5OpacityRange');
+    const era5OpacityVal = document.getElementById('era5OpacityVal');
+    const era5FeedbackMsg = document.getElementById('era5FeedbackMsg');
+
+    let era5TileLayer = null;
+    let activeEra5Meta = null;
+
+    function fmtBrDate(isoStr) {
+        if (!isoStr || !isoStr.includes('-')) return isoStr || '';
+        const p = isoStr.split('-');
+        return `${p[2]}/${p[1]}/${p[0]}`;
+    }
+
+    function loadEra5Layer() {
+        if (!era5Input || !era5Input.checked) return;
+        const mode = era5ModeSelect ? era5ModeSelect.value : 'latest_5d';
+        let qs = `mode=${encodeURIComponent(mode)}`;
+        if (mode === 'custom') {
+            const sVal = era5StartDate ? era5StartDate.value : '';
+            const eVal = era5EndDate ? era5EndDate.value : '';
+            if (!sVal || !eVal) {
+                if (era5FeedbackMsg) {
+                    era5FeedbackMsg.innerHTML = '<span class="text-warning">Selecione as datas de início e fim e clique em Carregar.</span>';
+                }
+                return;
+            }
+            qs += `&start_date=${encodeURIComponent(sVal)}&end_date=${encodeURIComponent(eVal)}`;
+        }
+
+        if (era5StatusLabel) {
+            era5StatusLabel.innerHTML = '<span class="spinner-border spinner-border-sm text-info" style="width:9px;height:9px;"></span> Processando ERA5-Land no GEE...';
+        }
+        if (era5FeedbackMsg) {
+            era5FeedbackMsg.innerHTML = '<span class="text-info">Consultando Google Earth Engine...</span>';
+        }
+
+        fetch(`/api/rain/era5?${qs}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!era5Input.checked) return;
+                if (data && data.tile_url) {
+                    if (era5TileLayer) {
+                        map.removeLayer(era5TileLayer);
+                        layerControl.removeLayer(era5TileLayer);
+                    }
+                    const opacity = era5OpacityRange ? parseFloat(era5OpacityRange.value) : 0.7;
+                    era5TileLayer = L.tileLayer(data.tile_url, {
+                        opacity: opacity,
+                        maxZoom: 18,
+                        zIndex: 440,
+                        attribution: '&copy; ECMWF ERA5-Land / Google Earth Engine'
+                    }).addTo(map);
+
+                    activeEra5Meta = data;
+                    const pStart = fmtBrDate(data.period_start);
+                    const pEnd = fmtBrDate(data.period_end);
+                    const maxMm = data.max_mm || 200;
+
+                    era5TileLayer._layerIdKey = 'rain_era5';
+                    era5TileLayer.legendHtml =
+                        '<div class="w-100">' +
+                            `<div class="fw-semibold mb-0.5"><i class="bi bi-cloud-rain-fill text-info me-1"></i>ERA5-Land GEE (${pStart} a ${pEnd})</div>` +
+                            '<div style="height:8px;border-radius:4px;background:linear-gradient(90deg,#e0f2fe,#7dd3fc,#38bdf8,#0284c7,#1d4ed8,#7c3aed,#db2777,#dc2626);"></div>' +
+                            `<div class="d-flex justify-content-between" style="font-size:9px;opacity:0.85;"><span>0,5 mm</span><span>${Math.round(maxMm/2)} mm</span><span>${maxMm}+ mm</span></div>` +
+                        '</div>';
+                    activeLegendItems['rain_era5'] = era5TileLayer.legendHtml;
+                    updateDynamicLegend();
+                    layerControl.addOverlay(era5TileLayer, 'Chuva Reanálise ERA5-Land (GEE)');
+
+                    if (era5StatusLabel) {
+                        era5StatusLabel.innerHTML = `<span class="text-info">${pStart} a ${pEnd} (${data.days}d)</span>`;
+                    }
+                    if (era5FeedbackMsg) {
+                        era5FeedbackMsg.innerHTML = '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Ativo! Clique em qualquer ponto do mapa para ler o acumulado em mm.</span>';
+                    }
+                } else {
+                    activeEra5Meta = null;
+                    const errMsg = (data && data.error) ? data.error : 'Google Earth Engine não configurado.';
+                    if (era5StatusLabel) {
+                        era5StatusLabel.innerHTML = '<span class="text-warning">Aguardando chave GEE</span>';
+                    }
+                    if (era5FeedbackMsg) {
+                        era5FeedbackMsg.innerHTML = `<span class="text-warning"><i class="bi bi-exclamation-triangle-fill me-1"></i>${errMsg}</span>`;
+                    }
+                }
+            })
+            .catch(() => {
+                if (era5FeedbackMsg) {
+                    era5FeedbackMsg.innerHTML = '<span class="text-danger">Falha ao conectar à API do GEE.</span>';
+                }
+            });
+    }
+
+    if (era5Input) {
+        era5Input.addEventListener('change', function() {
+            if (this.checked) {
+                if (era5ControlsBox) era5ControlsBox.classList.remove('d-none');
+                loadEra5Layer();
+            } else {
+                if (era5ControlsBox) era5ControlsBox.classList.add('d-none');
+                activeEra5Meta = null;
+                if (era5TileLayer) {
+                    delete activeLegendItems['rain_era5'];
+                    updateDynamicLegend();
+                    map.removeLayer(era5TileLayer);
+                    layerControl.removeLayer(era5TileLayer);
+                    era5TileLayer = null;
+                }
+                if (era5StatusLabel) {
+                    era5StatusLabel.textContent = 'ECMWF / Google Earth Engine (mm)';
+                }
+                if (era5FeedbackMsg) era5FeedbackMsg.innerHTML = '';
+            }
+        });
+    }
+
+    if (era5ModeSelect) {
+        era5ModeSelect.addEventListener('change', function() {
+            if (era5CustomDates) {
+                if (this.value === 'custom') {
+                    era5CustomDates.classList.remove('d-none');
+                } else {
+                    era5CustomDates.classList.add('d-none');
+                    loadEra5Layer();
+                }
+            }
+        });
+    }
+
+    if (btnReloadEra5) {
+        btnReloadEra5.addEventListener('click', loadEra5Layer);
+    }
+
+    if (era5OpacityRange) {
+        era5OpacityRange.addEventListener('input', function() {
+            const val = parseFloat(this.value);
+            if (era5OpacityVal) era5OpacityVal.textContent = Math.round(val * 100) + '%';
+            if (era5TileLayer) era5TileLayer.setOpacity(val);
+        });
+    }
+
+    // Clique no mapa para consultar precipitação exata (mm) quando ERA5-Land GEE estiver ativo
+    map.on('click', function(e) {
+        if (!activeEra5Meta || !era5Input || !era5Input.checked) return;
+        const lat = e.latlng.lat.toFixed(5);
+        const lng = e.latlng.lng.toFixed(5);
+        const popup = L.popup()
+            .setLatLng(e.latlng)
+            .setContent('<div class="small"><span class="spinner-border spinner-border-sm text-primary me-1"></span>Consultando chuva ERA5-Land (GEE)...</div>')
+            .openOn(map);
+
+        fetch(`/api/rain/era5/point?lat=${lat}&lng=${lng}&start_date=${encodeURIComponent(activeEra5Meta.period_start)}&end_date=${encodeURIComponent(activeEra5Meta.period_end)}`)
+            .then(r => r.json())
+            .then(res => {
+                if (res && typeof res.precipitation_mm !== 'undefined') {
+                    popup.setContent(
+                        `<div style="font-size:11.5px;">` +
+                            `<div class="fw-bold text-primary mb-1"><i class="bi bi-cloud-rain-heavy-fill me-1"></i>Chuva ERA5-Land (GEE)</div>` +
+                            `<div><strong>Acumulado:</strong> <span class="badge bg-primary fs-6">${res.precipitation_mm} mm</span></div>` +
+                            `<div class="small text-muted mt-1">Período: ${fmtBrDate(res.period_start)} a ${fmtBrDate(res.period_end)}</div>` +
+                            `<div class="small text-muted">Coord: ${lat}, ${lng}</div>` +
+                        `</div>`
+                    );
+                } else {
+                    popup.setContent(`<div class="small text-warning">${(res && res.error) || 'Não foi possível consultar este ponto.'}</div>`);
+                }
+            })
+            .catch(() => {
+                popup.setContent('<div class="small text-danger">Erro ao consultar precipitação no GEE.</div>');
+            });
+    });
+
 });
 
 window.previewPdfReport = function(pointId) {

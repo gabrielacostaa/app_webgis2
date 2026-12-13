@@ -12,3 +12,5 @@ venv/
 dist/
 build/
 static/
+gee-key.json
+*service-account*.json
