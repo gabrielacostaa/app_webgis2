@@ -3079,6 +3079,64 @@ def curadoria_delete_all():
     flash(f'{deleted_count} ocorrências sob sua jurisdição foram removidas.', 'warning')
     return redirect(url_for('curadoria'))
 
+@app.route('/curadoria/delete_selected', methods=['POST'])
+@login_required
+def curadoria_delete_selected():
+    raw_ids = request.form.getlist('selected_ids')
+    selected_ids = []
+    for raw_id in raw_ids:
+        try:
+            sid = int(str(raw_id).strip())
+            if sid > 0 and sid not in selected_ids:
+                selected_ids.append(sid)
+        except (ValueError, TypeError):
+            continue
+
+    if not selected_ids:
+        flash('Nenhum ponto foi selecionado para exclusão.', 'warning')
+        return redirect(url_for('curadoria'))
+
+    conn = get_db_connection()
+    deleted_count = 0
+    blocked_count = 0
+
+    for sub_id in selected_ids:
+        sub = conn.execute('''
+            SELECT s.*, u.role_level as u_role_level, u.municipio as u_municipio, u.uf as u_uf
+            FROM submissions s
+            LEFT JOIN users u ON s.user_id = u.id
+            WHERE s.id = ?
+        ''', (sub_id,)).fetchone()
+        if not sub:
+            continue
+
+        perms = check_curadoria_permissions(sub, current_user)
+        if perms['can_delete']:
+            conn.execute('DELETE FROM blockchain_ledger WHERE submission_id = ?', (sub_id,))
+            conn.execute('DELETE FROM submissions WHERE id = ?', (sub_id,))
+            deleted_count += 1
+        else:
+            blocked_count += 1
+
+    conn.commit()
+    conn.close()
+
+    if deleted_count > 0:
+        try:
+            import threading
+            threading.Thread(target=sync_with_cloud, daemon=True).start()
+        except Exception:
+            pass
+
+        msg = f'{deleted_count} ponto(s) selecionado(s) foram excluídos com sucesso.'
+        if blocked_count > 0:
+            msg += f' ({blocked_count} registro(s) ignorado(s) por não estarem sob sua permissão/hierarquia.)'
+        flash(msg, 'success')
+    else:
+        flash('Nenhum dos pontos selecionados pôde ser excluído pois estão fora da sua permissão/hierarquia.', 'danger')
+
+    return redirect(url_for('curadoria'))
+
 @app.route('/delete_occurrence/<int:sub_id>', methods=['POST'])
 @login_required
 def delete_occurrence(sub_id):

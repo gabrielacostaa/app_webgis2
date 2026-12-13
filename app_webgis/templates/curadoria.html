@@ -93,15 +93,32 @@
                     <h6 class="fw-bold mb-0 text-dark d-flex align-items-center gap-2 fs-6">
                         <i class="bi bi-list-task text-primary fs-5"></i> Submissões e Ocorrências Cadastradas
                     </h6>
-                    <span class="badge bg-slate-100 text-dark border rounded-pill px-3 py-1.5 fw-semibold fs-7">Registros Ativos: {{ submissions | length }}</span>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <div id="bulkDeleteBar" class="d-none align-items-center gap-2 bg-danger-subtle border border-danger-subtle rounded-pill px-3 py-1">
+                            <span class="small fw-bold text-danger">
+                                <i class="bi bi-check2-square me-1"></i><span id="selectedCountText">0</span> selecionado(s)
+                            </span>
+                            <button type="button" id="btnClearSelection" class="btn btn-outline-secondary btn-sm rounded-pill py-0 px-2" style="font-size: 11px;">
+                                Limpar
+                            </button>
+                            <button type="button" id="btnDeleteSelected" class="btn btn-danger btn-sm rounded-pill py-0.5 px-3 fw-bold" style="font-size: 11.5px;">
+                                <i class="bi bi-trash3-fill me-1"></i> Excluir Selecionados
+                            </button>
+                        </div>
+                        <span class="badge bg-slate-100 text-dark border rounded-pill px-3 py-1.5 fw-semibold fs-7">Registros Ativos: {{ submissions | length }}</span>
+                    </div>
                 </div>
             </div>
+            <form id="formDeleteSelected" action="{{ url_for('curadoria_delete_selected') }}" method="POST" class="d-none"></form>
             <div class="card-body p-0">
                 <div class="table-responsive">
                     <table class="table table-hover align-middle mb-0" style="font-size: 0.875rem;">
                         <thead class="table-light">
                             <tr>
-                                <th class="ps-4">ID / Data</th>
+                                <th class="ps-4" style="width: 38px;">
+                                    <input type="checkbox" id="selectAllDeletable" class="form-check-input" title="Selecionar todos os registros que você tem permissão para excluir">
+                                </th>
+                                <th>ID / Data</th>
                                 <th>Responsável Técnico</th>
                                 <th>Tipologia & Local</th>
                                 <th>Origem</th>
@@ -112,8 +129,15 @@
                         </thead>
                         <tbody>
                             {% for sub in submissions %}
-                            <tr>
+                            <tr data-row-id="{{ sub.id }}">
                                 <td class="ps-4">
+                                    {% if sub.can_delete %}
+                                    <input type="checkbox" class="form-check-input row-delete-checkbox" value="{{ sub.id }}" aria-label="Selecionar ocorrência #{{ sub.id }}" title="Selecionar para exclusão (dica: segure Shift para marcar vários em sequência)">
+                                    {% else %}
+                                    <input type="checkbox" class="form-check-input opacity-25" disabled title="Sem permissão hierárquica para excluir este registro">
+                                    {% endif %}
+                                </td>
+                                <td>
                                     <span class="fw-bold text-primary">#{{ sub.id }}</span><br>
                                     <small class="text-muted">{{ sub.timestamp }}</small>
                                 </td>
@@ -487,7 +511,7 @@
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="7" class="text-center text-muted py-5">
+                                <td colspan="8" class="text-center text-muted py-5">
                                     <i class="bi bi-inbox fs-2 opacity-50 d-block mb-2"></i>
                                     Nenhuma ocorrência registrada no sistema.
                                 </td>
@@ -565,7 +589,7 @@ function showOnMap(lat, lng, title, mediaUrl) {
     modalElement.addEventListener('shown.bs.modal', function () {
         if (!previewMap) {
             previewMap = L.map('previewMap').setView([lat, lng], 16);
-            L.tileLayer('http://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+            L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
                 maxZoom: 20,
                 subdomains:['mt0','mt1','mt2','mt3'],
                 attribution: '&copy; Google'
@@ -590,5 +614,98 @@ function showOnMap(lat, lng, title, mediaUrl) {
         previewMap.invalidateSize();
     }, { once: true });
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+    const selectAll = document.getElementById('selectAllDeletable');
+    const checkboxes = Array.from(document.querySelectorAll('.row-delete-checkbox'));
+    const bulkBar = document.getElementById('bulkDeleteBar');
+    const countText = document.getElementById('selectedCountText');
+    const btnClear = document.getElementById('btnClearSelection');
+    const btnDelete = document.getElementById('btnDeleteSelected');
+    const formDelete = document.getElementById('formDeleteSelected');
+
+    if (selectAll && checkboxes.length === 0) {
+        selectAll.disabled = true;
+        selectAll.title = 'Não há registros sob sua permissão para exclusão.';
+    }
+
+    let lastCheckedIndex = null;
+
+    function updateBulkSelectionUI() {
+        const checked = checkboxes.filter(cb => cb.checked);
+        const count = checked.length;
+
+        checkboxes.forEach(cb => {
+            const tr = cb.closest('tr');
+            if (tr) tr.classList.toggle('table-danger', cb.checked);
+        });
+
+        if (countText) countText.textContent = count;
+        if (bulkBar) {
+            if (count > 0) {
+                bulkBar.classList.remove('d-none');
+                bulkBar.classList.add('d-flex');
+            } else {
+                bulkBar.classList.add('d-none');
+                bulkBar.classList.remove('d-flex');
+            }
+        }
+        if (selectAll && checkboxes.length > 0) {
+            selectAll.checked = (count === checkboxes.length);
+            selectAll.indeterminate = (count > 0 && count < checkboxes.length);
+        }
+    }
+
+    checkboxes.forEach((cb, index) => {
+        cb.addEventListener('click', function(e) {
+            if (e.shiftKey && lastCheckedIndex !== null) {
+                const start = Math.min(lastCheckedIndex, index);
+                const end = Math.max(lastCheckedIndex, index);
+                const targetState = cb.checked;
+                for (let i = start; i <= end; i++) {
+                    checkboxes[i].checked = targetState;
+                }
+            }
+            lastCheckedIndex = index;
+            updateBulkSelectionUI();
+        });
+    });
+
+    if (selectAll) {
+        selectAll.addEventListener('change', function() {
+            const state = selectAll.checked;
+            checkboxes.forEach(cb => { cb.checked = state; });
+            updateBulkSelectionUI();
+        });
+    }
+
+    if (btnClear) {
+        btnClear.addEventListener('click', function() {
+            checkboxes.forEach(cb => { cb.checked = false; });
+            lastCheckedIndex = null;
+            updateBulkSelectionUI();
+        });
+    }
+
+    if (btnDelete && formDelete) {
+        btnDelete.addEventListener('click', function() {
+            const selected = checkboxes.filter(cb => cb.checked).map(cb => cb.value);
+            if (selected.length === 0) return;
+
+            const confirmed = confirm(`Deseja realmente excluir os ${selected.length} ponto(s) selecionado(s)? Esta ação é permanente e irreversível.`);
+            if (!confirmed) return;
+
+            formDelete.innerHTML = '';
+            selected.forEach(id => {
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'selected_ids';
+                input.value = id;
+                formDelete.appendChild(input);
+            });
+            formDelete.submit();
+        });
+    }
+});
 </script>
 {% endblock %}
