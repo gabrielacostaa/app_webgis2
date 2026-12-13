@@ -41,7 +41,12 @@ app = Flask(
     static_folder=bundle_static if os.path.exists(bundle_static) else 'static',
     template_folder=bundle_templates if os.path.exists(bundle_templates) else 'templates'
 )
-app.config['SECRET_KEY'] = 'geoportal_secret_key'
+_env_vars = email_service._load_env_file_vars()
+app.config['SECRET_KEY'] = (
+    os.environ.get('SECRET_KEY')
+    or _env_vars.get('SECRET_KEY')
+    or 'movmassa_sec_2026_12_13_rotated_v2_9d4e7f2a'
+)
 app.config['LAYERS_FOLDER'] = '../'
 
 # Persistent database and uploads in user application folder
