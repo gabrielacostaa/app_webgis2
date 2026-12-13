@@ -18,10 +18,12 @@ try:
     from pdf_generator import generate_occurrence_pdf
     import blockchain_engine
     import gee_rain_engine
+    import email_service
 except ImportError:
     from app_webgis.pdf_generator import generate_occurrence_pdf
     import app_webgis.blockchain_engine as blockchain_engine
     import app_webgis.gee_rain_engine as gee_rain_engine
+    import app_webgis.email_service as email_service
 
 # Detection of runtime environment (PyInstaller frozen or standard Python)
 if getattr(sys, 'frozen', False):
@@ -3823,12 +3825,24 @@ def admin():
     if current_user.role_level == 'admin_geral':
         users = conn.execute('SELECT * FROM users ORDER BY id ASC').fetchall()
     else:
-        sphere = current_user.role_level.replace('admin_', '')
+        sphere = (current_user.role_level or '').replace('admin_', '').replace('agente_', '')
         agente_level = f'agente_{sphere}'
-        users = conn.execute(
-            'SELECT * FROM users WHERE role_level = ? OR role_level = ? OR id = ? ORDER BY id ASC', 
-            (current_user.role_level, agente_level, current_user.id)
-        ).fetchall()
+        admin_level = 'org' if sphere == 'org' else f'admin_{sphere}'
+        if sphere == 'municipal':
+            users = conn.execute(
+                'SELECT * FROM users WHERE ((role_level IN (?, ?) AND LOWER(COALESCE(municipio, \'\')) = LOWER(?)) OR id = ?) ORDER BY id ASC',
+                (admin_level, agente_level, current_user.municipio or 'Angra dos Reis', current_user.id)
+            ).fetchall()
+        elif sphere == 'estadual':
+            users = conn.execute(
+                'SELECT * FROM users WHERE ((role_level IN (?, ?) AND UPPER(COALESCE(uf, \'\')) = UPPER(?)) OR id = ?) ORDER BY id ASC',
+                (admin_level, agente_level, current_user.uf or 'RJ', current_user.id)
+            ).fetchall()
+        else:
+            users = conn.execute(
+                'SELECT * FROM users WHERE role_level = ? OR role_level = ? OR id = ? ORDER BY id ASC',
+                (admin_level, agente_level, current_user.id)
+            ).fetchall()
     conn.close()
     
     return render_template(
@@ -3904,11 +3918,17 @@ def admin_create_user():
             municipio = municipio_input or 'Angra dos Reis'
             uf = uf_input or 'RJ'
     else:
-        # Funcionários cadastrados por gestores recebem a jurisdição do próprio gestor
-        sphere = current_user.role_level.replace('admin_', '')
-        role_level = f'agente_{sphere}'
-        role = 'user'
-        funcao = 'agente'
+        # Gestores podem cadastrar Agentes ou outros Gestores estritamente dentro da própria esfera e jurisdição
+        is_g = (funcao_requested == 'gestor')
+        if current_user.role_level == 'org' or current_user.role == 'org':
+            role = 'org'
+            role_level = 'org' if is_g else 'agente_org'
+            funcao = 'gestor' if is_g else 'agente'
+        else:
+            sphere = (current_user.role_level or 'admin_municipal').replace('admin_', '').replace('agente_', '')
+            role = 'admin' if is_g else 'user'
+            role_level = f'admin_{sphere}' if is_g else f'agente_{sphere}'
+            funcao = 'gestor' if is_g else 'agente'
         municipio = getattr(current_user, 'municipio', 'Angra dos Reis') or 'Angra dos Reis'
         uf = getattr(current_user, 'uf', 'RJ') or 'RJ'
 
@@ -3976,7 +3996,35 @@ def admin_create_user():
             pass
 
         id_str = f" (ID #{new_id})" if new_id else ""
-        flash(f'Novo agente "{nome_completo}"{id_str} cadastrado com sucesso para {municipio}/{uf} com login "{username}"!', 'success')
+        role_label_map = {
+            'admin_geral': 'Administrador Geral',
+            'admin_nacional': 'Defesa Civil Nacional',
+            'agente_nacional': 'Defesa Civil Nacional',
+            'admin_estadual': 'Defesa Civil Estadual',
+            'agente_estadual': 'Defesa Civil Estadual',
+            'admin_municipal': 'Defesa Civil Municipal',
+            'agente_municipal': 'Defesa Civil Municipal',
+            'org': 'Organização Parceira',
+            'agente_org': 'Organização Parceira',
+        }
+        func_label = 'Gestor' if funcao in ('gestor', 'gestor_agente') else 'Agente de Campo'
+        email_ok, email_err = email_service.send_welcome_credentials_email(
+            to_email=email or username,
+            nome_completo=nome_completo,
+            username=username,
+            temp_password=password,
+            role_label=role_label_map.get(role_level, role_level),
+            funcao_label=func_label,
+            municipio=municipio,
+            uf=uf,
+            matricula=matricula,
+            created_by_name=current_user.nome_completo or current_user.username,
+            base_url=request.host_url.rstrip('/')
+        )
+        if email_ok:
+            flash(f'Novo {func_label.lower()} "{nome_completo}"{id_str} cadastrado com sucesso para {municipio}/{uf}! Um e-mail com o login e a senha inicial foi enviado para {email or username}.', 'success')
+        else:
+            flash(f'Novo {func_label.lower()} "{nome_completo}"{id_str} cadastrado com sucesso para {municipio}/{uf} (login: "{username}"), mas o e-mail automático não pôde ser enviado: {email_err}', 'warning')
     except Exception as e:
         if conn:
             try:
@@ -4009,9 +4057,15 @@ def admin_delete_user(user_id):
 
     t_dict = dict(target)
     is_admin_geral = (current_user.role_level == 'admin_geral')
-    is_same_level = (current_user.role_level == t_dict.get('role_level'))
+    cur_sphere = (current_user.role_level or '').replace('admin_', '').replace('agente_', '')
+    tgt_sphere = (t_dict.get('role_level') or '').replace('admin_', '').replace('agente_', '')
+    is_same_sphere = (cur_sphere == tgt_sphere and (
+        cur_sphere == 'nacional'
+        or (cur_sphere == 'estadual' and (current_user.uf or '').upper() == (t_dict.get('uf') or '').upper())
+        or (cur_sphere in ('municipal', 'org') and (current_user.municipio or '').lower() == (t_dict.get('municipio') or '').lower())
+    ))
 
-    if not (is_admin_geral or is_same_level):
+    if not (is_admin_geral or is_same_sphere):
         conn.close()
         flash('Acesso negado: Você só pode excluir usuários do seu próprio nível ou esfera.', 'danger')
         return redirect(url_for('admin'))
@@ -4023,6 +4077,169 @@ def admin_delete_user(user_id):
     flash(f'Usuário #{user_id} ({t_dict.get("username")}) removido com sucesso.', 'success')
     return redirect(url_for('admin'))
 
+@app.route('/admin/reset_password/<int:user_id>', methods=['POST'])
+@login_required
+def admin_reset_password(user_id):
+    if current_user.role not in ['admin', 'org'] and getattr(current_user, 'funcao', '') not in ['gestor', 'gestor_agente']:
+        flash('Acesso negado.', 'danger')
+        return redirect(url_for('admin'))
+
+    conn = get_db_connection()
+    target = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+    conn.close()
+    if not target:
+        flash('Usuário não encontrado.', 'danger')
+        return redirect(url_for('admin'))
+
+    t_dict = dict(target)
+    is_admin_geral = (current_user.role_level == 'admin_geral')
+    cur_sphere = (current_user.role_level or '').replace('admin_', '').replace('agente_', '')
+    tgt_sphere = (t_dict.get('role_level') or '').replace('admin_', '').replace('agente_', '')
+    is_same_sphere = (cur_sphere == tgt_sphere and (
+        cur_sphere == 'nacional'
+        or (cur_sphere == 'estadual' and (current_user.uf or '').upper() == (t_dict.get('uf') or '').upper())
+        or (cur_sphere in ('municipal', 'org') and (current_user.municipio or '').lower() == (t_dict.get('municipio') or '').lower())
+    ))
+
+    if not (is_admin_geral or is_same_sphere):
+        flash('Acesso negado: Você só pode reiniciar a senha de usuários da sua própria esfera e jurisdição.', 'danger')
+        return redirect(url_for('admin'))
+
+    target_email = (t_dict.get('email') or '').strip()
+    if not target_email or '@' not in target_email:
+        flash(f'O usuário {t_dict.get("username")} não possui um e-mail válido cadastrado.', 'warning')
+        return redirect(url_for('admin'))
+
+    token = email_service.generate_reset_token(
+        app.config['SECRET_KEY'],
+        t_dict['id'],
+        t_dict.get('password_hash') or t_dict.get('password') or ''
+    )
+    reset_url = url_for('reset_password', token=token, _external=True)
+    ok, err = email_service.send_password_reset_link_email(
+        to_email=target_email,
+        nome_completo=t_dict.get('nome_completo') or t_dict.get('username'),
+        username=t_dict.get('username'),
+        reset_url=reset_url,
+        requested_by=current_user.nome_completo or current_user.username,
+        base_url=request.host_url.rstrip('/')
+    )
+    if ok:
+        flash(f'Link seguro de reinício de senha enviado para {target_email} (válido por 30 minutos).', 'success')
+    else:
+        flash(f'Não foi possível enviar o e-mail de reinício de senha: {err}', 'danger')
+    return redirect(url_for('admin'))
+
+@app.route('/forgot_password', methods=['GET', 'POST'])
+def forgot_password():
+    if request.method == 'POST':
+        identifier = request.form.get('identifier', '').strip().lower()
+        if not identifier:
+            flash('Informe seu e-mail institucional ou login.', 'warning')
+            return redirect(url_for('forgot_password'))
+
+        conn = get_db_connection()
+        user_row = conn.execute(
+            'SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?',
+            (identifier, identifier)
+        ).fetchone()
+        conn.close()
+
+        if not user_row:
+            flash('Se existir uma conta associada a esse e-mail/login, um link para reiniciar a senha será enviado em instantes.', 'info')
+            return redirect(url_for('login'))
+
+        u_dict = dict(user_row)
+        target_email = (u_dict.get('email') or '').strip()
+        if not target_email or '@' not in target_email:
+            flash('Esta conta não possui e-mail cadastrado. Solicite ao gestor da sua Defesa Civil o cadastro do e-mail.', 'warning')
+            return redirect(url_for('forgot_password'))
+
+        token = email_service.generate_reset_token(
+            app.config['SECRET_KEY'],
+            u_dict['id'],
+            u_dict.get('password_hash') or u_dict.get('password') or ''
+        )
+        reset_url = url_for('reset_password', token=token, _external=True)
+        ok, err = email_service.send_password_reset_link_email(
+            to_email=target_email,
+            nome_completo=u_dict.get('nome_completo') or u_dict.get('username'),
+            username=u_dict.get('username'),
+            reset_url=reset_url,
+            requested_by=None,
+            base_url=request.host_url.rstrip('/')
+        )
+        if ok:
+            flash('Link seguro para reiniciar sua senha enviado! Verifique sua caixa de entrada (e spam). O link vale por 30 minutos.', 'success')
+            return redirect(url_for('login'))
+        else:
+            flash(f'Não foi possível enviar o e-mail no momento: {err}', 'danger')
+            return redirect(url_for('forgot_password'))
+
+    return render_template('forgot_password.html')
+
+@app.route('/reset_password/<token>', methods=['GET', 'POST'])
+def reset_password(token):
+    payload, err = email_service.verify_reset_token(app.config['SECRET_KEY'], token, max_age=1800)
+    if err or not payload:
+        flash(err or 'Link de redefinição inválido ou expirado.', 'danger')
+        return redirect(url_for('forgot_password'))
+
+    conn = get_db_connection()
+    user_row = conn.execute('SELECT * FROM users WHERE id = ?', (payload['uid'],)).fetchone()
+    if not user_row:
+        conn.close()
+        flash('Conta não encontrada.', 'danger')
+        return redirect(url_for('login'))
+
+    u_dict = dict(user_row)
+    current_hash = u_dict.get('password_hash') or u_dict.get('password') or ''
+    if not email_service.token_matches_user_password(payload, current_hash):
+        conn.close()
+        flash('Este link de redefinição já foi utilizado ou invalidado. Solicite um novo link se precisar alterar a senha novamente.', 'warning')
+        return redirect(url_for('forgot_password'))
+
+    if request.method == 'POST':
+        new_pwd = request.form.get('new_password', '').strip()
+        confirm_pwd = request.form.get('confirm_password', '').strip()
+
+        if len(new_pwd) < 6:
+            conn.close()
+            flash('A nova senha deve ter pelo menos 6 caracteres.', 'warning')
+            return render_template('reset_password.html', token=token, target_username=u_dict.get('username'))
+
+        if new_pwd != confirm_pwd:
+            conn.close()
+            flash('A nova senha e a confirmação não coincidem.', 'danger')
+            return render_template('reset_password.html', token=token, target_username=u_dict.get('username'))
+
+        new_hash = generate_password_hash(new_pwd)
+        try:
+            conn.execute('UPDATE users SET password = ?, password_hash = ? WHERE id = ?', (new_hash, new_hash, u_dict['id']))
+        except Exception:
+            conn.rollback()
+            conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash, u_dict['id']))
+        conn.commit()
+        conn.close()
+
+        client_ip = get_client_ip()
+        target_email = (u_dict.get('email') or '').strip()
+        if target_email and '@' in target_email:
+            email_service.send_password_changed_email(
+                to_email=target_email,
+                nome_completo=u_dict.get('nome_completo') or u_dict.get('username'),
+                username=u_dict.get('username'),
+                ip_origem=client_ip,
+                base_url=request.host_url.rstrip('/'),
+                is_reset=True
+            )
+
+        flash('Senha redefinida com sucesso! Um e-mail de confirmação foi enviado. Você já pode fazer login.', 'success')
+        return redirect(url_for('login'))
+
+    conn.close()
+    return render_template('reset_password.html', token=token, target_username=u_dict.get('username'))
+
 @app.route('/change_password', methods=['GET', 'POST'])
 @login_required
 def change_password():
@@ -4031,18 +4248,23 @@ def change_password():
         new_pwd = request.form.get('new_password', '').strip()
         confirm_pwd = request.form.get('confirm_password', '').strip()
 
+        if len(new_pwd) < 6:
+            flash('A nova senha deve ter pelo menos 6 caracteres.', 'warning')
+            return redirect(url_for('change_password'))
+
         if new_pwd != confirm_pwd:
             flash('A nova senha e a confirmação não coincidem.', 'danger')
             return redirect(url_for('change_password'))
 
         conn = get_db_connection()
-        user_row = conn.execute('SELECT password_hash FROM users WHERE id = ?', (current_user.id,)).fetchone()
+        user_row = conn.execute('SELECT * FROM users WHERE id = ?', (current_user.id,)).fetchone()
         if not user_row:
             conn.close()
             flash('Usuário não encontrado.', 'danger')
             return redirect(url_for('index'))
 
-        pwd_hash = user_row['password_hash']
+        u_dict = dict(user_row)
+        pwd_hash = u_dict.get('password_hash') or u_dict.get('password') or ''
         is_valid = False
         try:
             is_valid = check_password_hash(pwd_hash, current_pwd)
@@ -4055,11 +4277,30 @@ def change_password():
             return redirect(url_for('change_password'))
 
         new_hash = generate_password_hash(new_pwd)
-        conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash, current_user.id))
+        try:
+            conn.execute('UPDATE users SET password = ?, password_hash = ? WHERE id = ?', (new_hash, new_hash, current_user.id))
+        except Exception:
+            conn.rollback()
+            conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash, current_user.id))
         conn.commit()
         conn.close()
 
-        flash('Sua senha foi alterada com sucesso!', 'success')
+        target_email = (u_dict.get('email') or getattr(current_user, 'email', '') or '').strip()
+        email_ok = False
+        if target_email and '@' in target_email:
+            email_ok, _ = email_service.send_password_changed_email(
+                to_email=target_email,
+                nome_completo=u_dict.get('nome_completo') or current_user.username,
+                username=current_user.username,
+                ip_origem=get_client_ip(),
+                base_url=request.host_url.rstrip('/'),
+                is_reset=False
+            )
+
+        if email_ok:
+            flash(f'Sua senha foi alterada com sucesso! Enviamos uma confirmação de segurança para {target_email}.', 'success')
+        else:
+            flash('Sua senha foi alterada com sucesso!', 'success')
         return redirect(url_for('profile'))
 
     return render_template('change_password.html')

@@ -96,11 +96,20 @@
                                 </td>
                                 <td class="pe-4 text-end">
                                     {% if u_dict.id != current_user.id %}
-                                        <form action="{{ url_for('admin_delete_user', user_id=u_dict.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Tem certeza que deseja remover a conta do agente {{ u_dict.username }}?');">
-                                            <button type="submit" class="btn btn-sm btn-outline-danger rounded-3" title="Remover Agente">
-                                                <i class="bi bi-trash-fill"></i> Excluir
-                                            </button>
-                                        </form>
+                                        <div class="d-inline-flex align-items-center gap-1 flex-wrap justify-content-end">
+                                            {% if u_dict.get('email') %}
+                                            <form action="{{ url_for('admin_reset_password', user_id=u_dict.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Enviar e-mail com link de reinício de senha para {{ u_dict.get('email') }}?');">
+                                                <button type="submit" class="btn btn-sm btn-outline-warning text-dark rounded-3" title="Enviar link de reinício de senha por e-mail">
+                                                    <i class="bi bi-key-fill"></i> Reiniciar Senha
+                                                </button>
+                                            </form>
+                                            {% endif %}
+                                            <form action="{{ url_for('admin_delete_user', user_id=u_dict.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Tem certeza que deseja remover a conta do agente {{ u_dict.username }}?');">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-3" title="Remover Agente">
+                                                    <i class="bi bi-trash-fill"></i> Excluir
+                                                </button>
+                                            </form>
+                                        </div>
                                     {% else %}
                                         <span class="badge bg-light text-muted border">Sua Conta</span>
                                     {% endif %}
@@ -126,7 +135,7 @@
             <form action="{{ url_for('admin_create_user') }}" method="POST">
                 <div class="modal-body p-4">
                     <div class="alert alert-info border-0 rounded-3 small mb-3">
-                        <i class="bi bi-info-circle-fill me-1"></i> O novo agente receberá um login e senha inicial. Ele poderá fazer login no sistema e cadastrar/gerenciar dados oficiais de sua responsabilidade.
+                        <i class="bi bi-envelope-check-fill me-1"></i> Ao concluir o cadastro, o novo agente ou gestor receberá <strong>automaticamente um e-mail</strong> com o login e a senha inicial definida abaixo (que poderá ser alterada após o primeiro acesso).
                     </div>
 
                     <div class="row g-3">
@@ -171,12 +180,17 @@
                                     <option value="admin_geral">Administrador Geral</option>
                                 </select>
                             {% else %}
-                                {% set cur_level_label = {
-                                    'admin_nacional': 'Defesa Civil Nacional (Governo Federal)',
-                                    'admin_estadual': 'Defesa Civil Estadual (Estado RJ)',
-                                    'admin_municipal': 'Defesa Civil Municipal (Angra dos Reis)',
-                                    'org': 'Organização Parceira'
-                                }.get(current_user.role_level, current_user.role_level) %}
+                                {% if current_user.role_level == 'admin_nacional' %}
+                                    {% set cur_level_label = 'Defesa Civil Nacional (Governo Federal)' %}
+                                {% elif current_user.role_level == 'admin_estadual' %}
+                                    {% set cur_level_label = 'Defesa Civil Estadual (' ~ (current_user.uf or 'RJ') ~ ')' %}
+                                {% elif current_user.role_level == 'admin_municipal' %}
+                                    {% set cur_level_label = 'Defesa Civil Municipal (' ~ (current_user.municipio or 'Angra dos Reis') ~ ' - ' ~ (current_user.uf or 'RJ') ~ ')' %}
+                                {% elif current_user.role_level == 'org' %}
+                                    {% set cur_level_label = 'Organização Parceira' %}
+                                {% else %}
+                                    {% set cur_level_label = current_user.role_level %}
+                                {% endif %}
                                 <input type="text" class="form-control form-control-sm rounded-3 bg-light fw-bold text-primary" value="{{ cur_level_label }}" readonly disabled>
                                 <input type="hidden" name="role_level" value="{{ current_user.role_level }}">
                             {% endif %}
@@ -184,15 +198,10 @@
 
                         <div class="col-md-6">
                             <label class="form-label fw-bold small">Função no Sistema</label>
-                            {% if current_user.role_level == 'admin_geral' %}
-                                <select name="funcao" class="form-select form-select-sm rounded-3 fw-bold text-dark">
-                                    <option value="agente" selected>Agente de Campo (Sem permissão de gerenciar usuários)</option>
-                                    <option value="gestor">Gestor da Esfera (Permissão de Gestão)</option>
-                                </select>
-                            {% else %}
-                                <input type="text" class="form-control form-control-sm rounded-3 bg-light text-muted" value="Agente de Campo (Sem permissão de gerenciar usuários)" readonly disabled>
-                                <input type="hidden" name="funcao" value="agente">
-                            {% endif %}
+                            <select name="funcao" class="form-select form-select-sm rounded-3 fw-bold text-dark">
+                                <option value="agente" selected>Agente de Campo (Curadoria e registros técnicos)</option>
+                                <option value="gestor">Gestor da Esfera (Permissão de Gestão e Cadastro)</option>
+                            </select>
                         </div>
 
                         <div class="col-md-6" id="divJurisdicaoUF">
