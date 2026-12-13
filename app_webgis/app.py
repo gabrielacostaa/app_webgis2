@@ -2493,11 +2493,9 @@ def check_curadoria_permissions(sub, user):
     current_tier_label = ""
 
     if sub_esfera == 'municipal':
-        tier_city = sub_author_municipio if (sub_is_institutional and not sub_motivo_escalacao) else sub_municipio
-        current_tier_label = f"Municipal ({tier_city})"
+        current_tier_label = f"Municipal ({sub_municipio})"
     elif sub_esfera == 'estadual':
-        tier_uf = sub_author_uf if (sub_is_institutional and not sub_motivo_escalacao) else sub_uf
-        current_tier_label = f"Estadual ({tier_uf})"
+        current_tier_label = f"Estadual ({sub_uf})"
     elif sub_esfera == 'org':
         current_tier_label = "Organização Parceira"
     else:
@@ -2511,22 +2509,22 @@ def check_curadoria_permissions(sub, user):
         # Agente ou Gestor autenticado sempre pode curar o ponto que cadastrou
         current_tier_matches = True
     elif sub_esfera == 'municipal':
-        target_city = sub_author_municipio if (sub_is_institutional and not sub_motivo_escalacao) else sub_municipio
-        matches_city = (u_municipio.lower() == target_city.lower())
-        if 'municipal' in u_role_level and matches_city:
+        matches_occurrence_city = (u_municipio.lower() == sub_municipio.lower())
+        matches_author_city = (sub_is_institutional and not sub_motivo_escalacao and u_municipio.lower() == sub_author_municipio.lower())
+        if 'municipal' in u_role_level and (matches_occurrence_city or matches_author_city):
             current_tier_matches = True
         else:
-            is_waiting_reason = f"Aguardando validação da Defesa Civil Municipal de {target_city}."
+            is_waiting_reason = f"Aguardando validação da Defesa Civil Municipal de {sub_municipio}."
     elif sub_esfera == 'estadual':
-        target_uf = sub_author_uf if (sub_is_institutional and not sub_motivo_escalacao) else sub_uf
-        matches_uf = (u_uf.upper() == target_uf.upper())
-        if 'estadual' in u_role_level and matches_uf:
+        matches_occurrence_uf = (u_uf.upper() == sub_uf.upper())
+        matches_author_uf = (sub_is_institutional and not sub_motivo_escalacao and u_uf.upper() == sub_author_uf.upper())
+        if 'estadual' in u_role_level and (matches_occurrence_uf or matches_author_uf):
             current_tier_matches = True
         else:
             if sub_motivo_escalacao:
-                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({target_uf}) após escalação municipal."
+                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({sub_uf}) após escalação municipal."
             else:
-                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({target_uf})."
+                is_waiting_reason = f"Aguardando validação da Defesa Civil Estadual ({sub_uf})."
     elif sub_esfera == 'org':
         if u_role == 'org' or 'org' in u_role_level:
             current_tier_matches = True
