@@ -434,6 +434,8 @@ document.addEventListener("DOMContentLoaded", function() {
             curadoriaInput.checked = true;
             curadoriaInput.dispatchEvent(new Event('change'));
 
+            const canvasRenderer = L.canvas({ padding: 0.5 });
+
             layers.forEach(layerData => {
                 const filename = (layerData.filename || '').toLowerCase();
                 const name = (layerData.name || '').toLowerCase();
@@ -441,8 +443,12 @@ document.addEventListener("DOMContentLoaded", function() {
                 // Identifica se é a camada de pontos de ocorrência históricos registrados
                 const isRegisteredPoints = filename.includes('pontos') || name.includes('pontos') || name.includes('deslizamento');
 
+                // Identifica se é camada grande em GeoPackage servida sob demanda por recorte do mapa (BBOX)
+                const isBboxLayer = filename.endsWith('.gpkg');
+                const isSetores = filename.includes('setores') || name.includes('setores');
+
                 // Identifica se é camada de Limite Municipal ou Buffer (LINHA TRACEJADA VERMELHA E SEM PREENCHIMENTO)
-                const isBoundaryOrBuffer = !isRegisteredPoints && (
+                const isBoundaryOrBuffer = !isRegisteredPoints && !isSetores && (
                     filename === 'angra.geojson' ||
                     filename === 'au_angra_geojson.geojson' ||
                     filename.includes('buffer') ||
@@ -458,7 +464,8 @@ document.addEventListener("DOMContentLoaded", function() {
                     const label = document.createElement('label');
                     label.className = 'form-check-label mb-0 cursor-pointer';
                     label.htmlFor = 'layer_' + layerData.id;
-                    label.innerHTML = `<div><strong class="text-white" style="font-size:11.5px;">${layerData.name}</strong><br><small class="text-white-50" style="font-size:10px;">${layerData.category}</small></div>`;
+                    const defaultLabelHtml = `<div><strong class="text-white" style="font-size:11.5px;">${layerData.name}</strong><br><small class="text-white-50" style="font-size:10px;">${layerData.category}</small></div>`;
+                    label.innerHTML = defaultLabelHtml;
                     
                     const input = document.createElement('input');
                     input.className = 'form-check-input ms-2';
@@ -470,9 +477,117 @@ document.addEventListener("DOMContentLoaded", function() {
                     layerListDiv.appendChild(div);
 
                     let geojsonLayer = null;
+                    let bboxMoveHandler = null;
+                    let bboxDebounce = null;
+                    let bboxAbortController = null;
+
+                    function formatSetorPopup(feature, layer) {
+                        const p = feature.properties || {};
+                        const row = (lbl, val) => {
+                            if (val === null || val === undefined || String(val).trim() === '') return '';
+                            return `<tr><th class="text-secondary pe-2">${lbl}</th><td class="fw-semibold">${val}</td></tr>`;
+                        };
+                        const html = `
+                            <div style="max-width: 300px; font-size: 11px;">
+                                <div class="fw-bold text-primary mb-1"><i class="bi bi-grid-3x3-gap-fill me-1"></i>Setor Censitário 2022 (IBGE)</div>
+                                <table class="table table-sm table-striped mb-0" style="font-size: 10.5px;">
+                                    <tbody>
+                                        ${row('Cód. Setor', p.CD_SETOR)}
+                                        ${row('Município', p.NM_MUN)}
+                                        ${row('UF', p.NM_UF)}
+                                        ${row('Distrito', p.NM_DIST)}
+                                        ${row('Subdistrito', p.NM_SUBDIST)}
+                                        ${row('Bairro', p.NM_BAIRRO)}
+                                        ${row('Situação', p.SITUACAO)}
+                                        ${row('Favela / Com. Urbana', p.NM_FCU)}
+                                        ${row('Aglomerado', p.NM_AGLOM)}
+                                        ${row('Área (km²)', p.AREA_KM2)}
+                                    </tbody>
+                                </table>
+                            </div>
+                        `;
+                        layer.bindPopup(html, { maxWidth: 320 });
+                    }
+
+                    function loadBboxViewport() {
+                        if (!geojsonLayer || !input.checked) return;
+                        const minZoom = 11;
+                        if (map.getZoom() < minZoom) {
+                            geojsonLayer.clearLayers();
+                            label.innerHTML = `<div><strong class="text-white" style="font-size:11.5px;">${layerData.name}</strong><br><small class="text-warning" style="font-size:9.5px;">Aproxime o zoom (≥ ${minZoom}) p/ visualizar</small></div>`;
+                            return;
+                        }
+
+                        if (bboxAbortController) {
+                            try { bboxAbortController.abort(); } catch (e) {}
+                        }
+                        bboxAbortController = new AbortController();
+
+                        const b = map.getBounds();
+                        const bboxParam = [b.getWest().toFixed(5), b.getSouth().toFixed(5), b.getEast().toFixed(5), b.getNorth().toFixed(5)].join(',');
+                        label.innerHTML = `<div><strong class="text-white" style="font-size:11.5px;">${layerData.name}</strong> <span class="spinner-border spinner-border-sm text-info" style="width:10px;height:10px;" role="status"></span><br><small class="text-white-50" style="font-size:10px;">${layerData.category}</small></div>`;
+
+                        fetch(`/api/layer_bbox/${encodeURIComponent(layerData.filename)}?bbox=${encodeURIComponent(bboxParam)}&limit=3500`, { signal: bboxAbortController.signal })
+                            .then(res => res.json())
+                            .then(data => {
+                                if (!geojsonLayer || !input.checked) return;
+                                geojsonLayer.clearLayers();
+                                const subLayer = L.geoJSON(data, {
+                                    renderer: canvasRenderer,
+                                    style: function(feature) {
+                                        if (isSetores) {
+                                            const sit = ((feature.properties && feature.properties.SITUACAO) || '').toLowerCase();
+                                            const isRural = sit.includes('rural');
+                                            return {
+                                                color: isRural ? '#10B981' : '#A855F7',
+                                                weight: 1.1,
+                                                opacity: 0.85,
+                                                fillColor: isRural ? '#10B981' : '#A855F7',
+                                                fillOpacity: 0.14
+                                            };
+                                        }
+                                        return { color: '#A855F7', weight: 1.3, opacity: 0.9, fillOpacity: 0.2 };
+                                    },
+                                    onEachFeature: isSetores ? formatSetorPopup : onEachFeature
+                                });
+                                geojsonLayer.addLayer(subLayer);
+
+                                if (data && data.truncated) {
+                                    label.innerHTML = `<div><strong class="text-white" style="font-size:11.5px;">${layerData.name}</strong><br><small class="text-warning" style="font-size:9.5px;">Exibindo 3.500 de ${data.total_in_bbox} (aproxime o zoom)</small></div>`;
+                                } else {
+                                    label.innerHTML = defaultLabelHtml;
+                                }
+                            })
+                            .catch(err => {
+                                if (err && err.name === 'AbortError') return;
+                                console.error('Erro ao carregar recorte de ' + layerData.name, err);
+                                label.innerHTML = defaultLabelHtml;
+                            });
+                    }
 
                     input.addEventListener('change', function() {
                         if (this.checked) {
+                            if (isBboxLayer) {
+                                geojsonLayer = L.featureGroup().addTo(map);
+                                geojsonLayer._layerIdKey = 'layer_' + layerData.id;
+                                if (isSetores) {
+                                    geojsonLayer.legendHtml = '<span class="d-inline-block rounded-1 me-1 border" style="width:12px;height:12px;background:rgba(168,85,247,0.35);border-color:#A855F7 !important;"></span><span>Setores 2022 (Urbano)</span> <span class="d-inline-block rounded-1 ms-2 me-1 border" style="width:12px;height:12px;background:rgba(16,185,129,0.35);border-color:#10B981 !important;"></span><span>(Rural)</span>';
+                                } else {
+                                    geojsonLayer.legendHtml = '<span class="d-inline-block rounded-circle me-1 border shadow-sm" style="width:14px; height:14px; background-color:#A855F7;"></span><span>' + layerData.name + '</span>';
+                                }
+                                activeLegendItems[geojsonLayer._layerIdKey] = geojsonLayer.legendHtml;
+                                updateDynamicLegend();
+                                layerControl.addOverlay(geojsonLayer, layerData.name);
+
+                                bboxMoveHandler = function() {
+                                    clearTimeout(bboxDebounce);
+                                    bboxDebounce = setTimeout(loadBboxViewport, 250);
+                                };
+                                map.on('moveend', bboxMoveHandler);
+                                loadBboxViewport();
+                                return;
+                            }
+
                             this.disabled = true;
                             label.innerHTML += ' <span class="spinner-border spinner-border-sm text-primary" role="status"></span>';
 
@@ -540,9 +655,18 @@ document.addEventListener("DOMContentLoaded", function() {
                                 })
                                 .finally(() => {
                                     this.disabled = false;
-                                    label.innerHTML = `<strong>${layerData.name}</strong><br><small class="text-muted">${layerData.category}</small>`;
+                                    label.innerHTML = defaultLabelHtml;
                                 });
                         } else {
+                            if (bboxMoveHandler) {
+                                map.off('moveend', bboxMoveHandler);
+                                bboxMoveHandler = null;
+                            }
+                            if (bboxAbortController) {
+                                try { bboxAbortController.abort(); } catch (e) {}
+                                bboxAbortController = null;
+                            }
+                            label.innerHTML = defaultLabelHtml;
                             if (geojsonLayer) {
                                 if (geojsonLayer._layerIdKey) {
                                     delete activeLegendItems[geojsonLayer._layerIdKey];

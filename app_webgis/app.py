@@ -731,7 +731,8 @@ def upgrade_db():
                 ('Hidrografia', 'hidrografia.geojson', 1, 'Hidrografia - IBGE'),
                 ('Bacia Hidrográfica - Buffer', 'BHangra_buffer_GJ.geojson', 1, 'Hidrografia'),
                 ('Área Urbanizada', 'areasurbanizadas_angra.geojson', 1, 'IBGE'),
-                ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências')
+                ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências'),
+                ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 1, 'Censo Demográfico - IBGE')
             ]
             for l in ordered_layers:
                 conn.execute('''
@@ -741,6 +742,22 @@ def upgrade_db():
             conn.commit()
     except Exception as e:
         print("Aviso no seed de camadas:", e)
+
+    # Garante a camada Setores Censitários 2022 (IBGE - RJ) mesmo em bancos já existentes
+    try:
+        exists_setores = conn.execute(
+            "SELECT id FROM layers WHERE filename = ?",
+            ('setores_censitarios2022.gpkg',)
+        ).fetchone()
+        if not exists_setores:
+            conn.execute(
+                "INSERT INTO layers (name, filename, is_active, category) VALUES (?, ?, 1, ?)",
+                ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 'Censo Demográfico - IBGE')
+            )
+            conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print("Aviso ao registrar camada setores_censitarios2022:", e)
     users_cols = [
         ('role_level', 'TEXT DEFAULT "user"'),
         ('email', 'TEXT'),
@@ -1697,6 +1714,60 @@ def get_layers():
             'category': row['category']
         })
     return jsonify(layers_data)
+
+@app.route('/api/layer_bbox/<path:filename>')
+def serve_layer_bbox(filename):
+    """
+    Serve camadas vetoriais grandes (ex: GeoPackage com 41.700 setores censitários)
+    filtrando sob demanda pelo recorte visível do mapa (bbox=west,south,east,north)
+    usando o índice espacial R-Tree nativo do GeoPackage.
+    """
+    safe_name = os.path.basename(filename)
+    filepath = None
+    candidates = [
+        os.path.join(APP_DATA_DIR, safe_name),
+        os.path.join(app.config.get('UPLOAD_FOLDER', ''), safe_name),
+        os.path.join(BUNDLE_DIR, safe_name),
+        os.path.join(BUNDLE_DIR, 'app_webgis', safe_name),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), safe_name),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', safe_name),
+    ]
+    for cand in candidates:
+        if cand and os.path.exists(cand):
+            filepath = cand
+            break
+
+    if not filepath:
+        abort(404)
+
+    bbox_str = (request.args.get('bbox') or '').strip()
+    limit = min(max(int(request.args.get('limit', 3500) or 3500), 100), 6000)
+
+    try:
+        bbox = None
+        if bbox_str:
+            parts = [float(p) for p in bbox_str.split(',')]
+            if len(parts) == 4:
+                bbox = (parts[0], parts[1], parts[2], parts[3])
+
+        gdf = gpd.read_file(filepath, bbox=bbox) if bbox else gpd.read_file(filepath)
+        if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
+            gdf = gdf.to_crs(epsg=4326)
+
+        total_in_bbox = len(gdf)
+        truncated = False
+        if total_in_bbox > limit:
+            gdf = gdf.iloc[:limit]
+            truncated = True
+
+        import json as _json
+        fc = _json.loads(gdf.to_json(drop_id=True)) if len(gdf) > 0 else {'type': 'FeatureCollection', 'features': []}
+        fc['total_in_bbox'] = total_in_bbox
+        fc['truncated'] = truncated
+        return jsonify(fc)
+    except Exception as e:
+        print(f"[!] Erro ao ler recorte bbox da camada {safe_name}: {e}")
+        return jsonify({'type': 'FeatureCollection', 'features': [], 'error': str(e)}), 500
 
 @app.route('/api/layer/<path:filename>')
 def serve_layer(filename):
@@ -3410,16 +3481,28 @@ def download_export():
             flash("Camada não encontrada", "danger")
             return redirect(url_for('index'))
             
-        filepath = os.path.join(app.config['LAYERS_FOLDER'], layer['filename'])
-        if not os.path.exists(filepath):
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], layer['filename'])
+        filepath = None
+        for cand in [
+            os.path.join(app.config['LAYERS_FOLDER'], layer['filename']),
+            os.path.join(app.config['UPLOAD_FOLDER'], layer['filename']),
+            os.path.join(APP_DATA_DIR, layer['filename']),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), layer['filename'])
+        ]:
+            if os.path.exists(cand):
+                filepath = cand
+                break
             
-        if not os.path.exists(filepath):
+        if not filepath:
             flash("Arquivo da camada não encontrado no servidor.", "danger")
             return redirect(url_for('index'))
 
-        gdf = gpd.read_file(filepath)
         filename_base = secure_filename(layer['name'].lower())
+
+        # Se já é GeoPackage e o usuário pediu GeoPackage, entrega direto sem reprocessar RAM
+        if export_format == 'geopackage' and filepath.lower().endswith('.gpkg'):
+            return send_file(filepath, as_attachment=True, download_name=f"{filename_base}.gpkg", mimetype='application/geopackage+sqlite3')
+
+        gdf = gpd.read_file(filepath)
 
     import io
     with tempfile.TemporaryDirectory() as tmpdir:
