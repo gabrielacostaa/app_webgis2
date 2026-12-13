@@ -172,10 +172,10 @@
                         <div class="col-md-6">
                             <label class="form-label fw-bold small">Esfera da Defesa Civil</label>
                             {% if current_user.role_level == 'admin_geral' %}
-                                <select name="role_level" class="form-select form-select-sm rounded-3 fw-bold text-primary">
+                                <select name="role_level" id="selectRoleLevel" class="form-select form-select-sm rounded-3 fw-bold text-primary">
                                     <option value="admin_nacional">Defesa Civil Nacional (Governo Federal)</option>
-                                    <option value="admin_estadual">Defesa Civil Estadual (Estado RJ)</option>
-                                    <option value="admin_municipal" selected>Defesa Civil Municipal (Angra dos Reis)</option>
+                                    <option value="admin_estadual">Defesa Civil Estadual (Qualquer UF)</option>
+                                    <option value="admin_municipal" selected>Defesa Civil Municipal (Qualquer Município)</option>
                                     <option value="org">Organização Parceira</option>
                                     <option value="admin_geral">Administrador Geral</option>
                                 </select>
@@ -208,8 +208,8 @@
                             <label class="form-label fw-bold small">Estado (UF)</label>
                             {% if current_user.role_level == 'admin_geral' %}
                                 <select name="uf" id="selectUF" class="form-select form-select-sm rounded-3">
-                                    {% for uf in brazil_ufs %}
-                                        <option value="{{ uf }}" {% if uf == 'RJ' %}selected{% endif %}>{{ uf }}</option>
+                                    {% for uf_code, uf_name in brazil_states %}
+                                        <option value="{{ uf_code }}" {% if uf_code == 'RJ' %}selected{% endif %}>{{ uf_code }} - {{ uf_name }}</option>
                                     {% endfor %}
                                 </select>
                             {% else %}
@@ -249,6 +249,69 @@ document.addEventListener('DOMContentLoaded', function() {
     if (emailInp && userHidden) {
         emailInp.addEventListener('input', function() {
             userHidden.value = emailInp.value.trim().toLowerCase();
+        });
+    }
+
+    // Cascata 27 UFs -> Municípios oficiais do IBGE no cadastro do Administrador Geral
+    var selectUF = document.getElementById('selectUF');
+    var selectMunicipio = document.getElementById('selectMunicipio');
+    var selectRoleLevel = document.getElementById('selectRoleLevel');
+
+    async function loadMunicipiosAdmin(uf, preferredCity) {
+        if (!selectMunicipio || !uf) return;
+        selectMunicipio.innerHTML = '<option value="">Carregando municípios de ' + uf + '...</option>';
+        selectMunicipio.disabled = true;
+
+        try {
+            let list = [];
+            try {
+                const resp = await fetch('/api/municipios/' + encodeURIComponent(uf));
+                if (resp.ok) {
+                    const data = await resp.json();
+                    list = (data && Array.isArray(data.municipios)) ? data.municipios.map(m => m.nome || m) : [];
+                }
+            } catch (e) {}
+
+            if (list.length === 0) {
+                const ibgeResp = await fetch('https://servicodados.ibge.gov.br/api/v1/localidades/estados/' + encodeURIComponent(uf) + '/municipios?orderBy=nome');
+                if (ibgeResp.ok) {
+                    const ibgeData = await ibgeResp.json();
+                    list = ibgeData.map(m => m.nome);
+                }
+            }
+
+            if (list.length > 0) {
+                let html = '';
+                list.forEach(nome => {
+                    const safeVal = String(nome).replace(/"/g, '&quot;');
+                    const sel = (preferredCity && nome.toLowerCase() === preferredCity.toLowerCase()) ? ' selected' : '';
+                    html += `<option value="${safeVal}"${sel}>${nome}</option>`;
+                });
+                selectMunicipio.innerHTML = html;
+            } else {
+                selectMunicipio.innerHTML = '<option value="Capital Estadual">Capital Estadual</option>';
+            }
+        } catch (err) {
+            selectMunicipio.innerHTML = '<option value="Capital Estadual">Capital Estadual</option>';
+        } finally {
+            selectMunicipio.disabled = false;
+        }
+    }
+
+    if (selectUF && selectMunicipio) {
+        selectUF.addEventListener('change', function() {
+            const uf = this.value;
+            const pref = (uf === 'RJ') ? 'Angra dos Reis' : (uf === 'DF' ? 'Brasília' : '');
+            loadMunicipiosAdmin(uf, pref);
+        });
+    }
+
+    if (selectRoleLevel && selectUF && selectMunicipio) {
+        selectRoleLevel.addEventListener('change', function() {
+            if (this.value === 'admin_nacional') {
+                selectUF.value = 'DF';
+                loadMunicipiosAdmin('DF', 'Brasília');
+            }
         });
     }
 });

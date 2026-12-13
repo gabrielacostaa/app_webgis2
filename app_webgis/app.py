@@ -3849,7 +3849,8 @@ def admin():
         'admin.html',
         users=users,
         rj_municipalities=RJ_MUNICIPALITIES,
-        brazil_ufs=BRAZIL_UFS
+        brazil_ufs=BRAZIL_UFS,
+        brazil_states=BRAZIL_STATES
     )
 
 @app.route('/admin/create_user', methods=['POST'])
