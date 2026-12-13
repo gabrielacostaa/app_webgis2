@@ -17,22 +17,74 @@ _ERA5_TILE_CACHE = {}   # key -> (expires_at, payload_dict)
 _GPM_TILE_CACHE = {}    # key -> (expires_at, payload_dict)
 _RADAR_CACHE = {'expires_at': 0, 'payload': None}
 _RADAR_TILE_IMG_CACHE = {}  # (path, scheme, z, tx, ty) -> (expires_at, PIL.Image RGBA)
+_UNIVERSAL_BLUE_TABLE_CACHE = None
 
-# Tabela de referência Universal Blue (Esquema 2) -> (dBZ, R, G, B) para fallback caso esquema 0 não esteja disponível
+# Tabela calibrada oficial Universal Blue (Esquema 2 do RainViewer) -> (dBZ, R, G, B)
+# Usada como fallback caso o CSV oficial da RainViewer não responda
 UNIVERSAL_BLUE_STOPS = [
     (5,  136, 221, 238),
-    (15,  96, 192, 230),
-    (20,  48, 160, 220),
-    (25,   0, 119, 170),
-    (30,   0,  85, 150),
-    (35,   0,  51, 136),
-    (40, 255, 238,   0),
-    (45, 255, 170,   0),
-    (50, 255, 119,   0),
-    (55, 204,   0,   0),
-    (60, 170,   0,  85),
-    (65, 204,   0, 204),
+    (10, 100, 200, 234),
+    (15,  50, 180, 228),
+    (20,   0, 163, 224),  # #00a3e0 oficial RainViewer
+    (25,   0, 124, 180),
+    (30,   0,  85, 136),  # #005588 oficial RainViewer
+    (35, 255, 238,   0),  # #ffee00
+    (40, 255, 170,   0),  # #ffaa00 oficial RainViewer
+    (45, 230,  85,   0),
+    (50, 193,   0,   0),  # #c10000 oficial RainViewer
+    (55, 150,   0,  75),
+    (60, 255, 119, 255),  # #ff77ff oficial RainViewer
+    (65, 255, 200, 255),
 ]
+
+
+def _get_universal_blue_table():
+    """
+    Carrega e cacheia a tabela oficial dBZ -> RGB do esquema 'Universal Blue' (Scheme 2)
+    diretamente do CSV oficial da RainViewer, com fallback para UNIVERSAL_BLUE_STOPS.
+    """
+    global _UNIVERSAL_BLUE_TABLE_CACHE
+    if _UNIVERSAL_BLUE_TABLE_CACHE is not None:
+        return _UNIVERSAL_BLUE_TABLE_CACHE
+
+    parsed = []
+    try:
+        import csv
+        import io
+        req = urllib.request.Request(
+            'https://www.rainviewer.com/files/rainviewer_api_colors_table.csv',
+            headers={'User-Agent': 'MOVMASSA-WebGIS/2.5 (contato@movmassa.com.br)'}
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if resp.status == 200:
+                text = resp.read().decode('utf-8', errors='ignore')
+                rows = list(csv.reader(io.StringIO(text)))
+                if rows:
+                    header = [h.strip() for h in rows[0]]
+                    col_idx = next((i for i, h in enumerate(header) if 'universal blue' in h.lower()), None)
+                    if col_idx is not None:
+                        for row in rows[1:]:
+                            if len(row) <= col_idx:
+                                continue
+                            try:
+                                dbz_val = int(float(row[0].strip()))
+                                hx = row[col_idx].strip().lstrip('#')
+                                if len(hx) >= 6:
+                                    a_val = int(hx[6:8], 16) if len(hx) >= 8 else 255
+                                    if a_val == 0:
+                                        continue
+                                    r_v = int(hx[0:2], 16)
+                                    g_v = int(hx[2:4], 16)
+                                    b_v = int(hx[4:6], 16)
+                                    if 0 <= dbz_val <= 70:
+                                        parsed.append((dbz_val, r_v, g_v, b_v))
+                            except Exception:
+                                continue
+    except Exception as e:
+        print(f"[!] Aviso ao baixar tabela CSV oficial RainViewer (usando fallback calibrado): {e}")
+
+    _UNIVERSAL_BLUE_TABLE_CACHE = parsed if len(parsed) >= 10 else list(UNIVERSAL_BLUE_STOPS)
+    return _UNIVERSAL_BLUE_TABLE_CACHE
 
 ERA5_DATASET = 'ECMWF/ERA5_LAND/DAILY_AGGR'
 GPM_DATASET = 'NASA/GPM_L3/IMERG_V07'
@@ -558,10 +610,12 @@ def _dbz_to_marshall_palmer_mmh(dbz):
 
 
 def _match_universal_blue_dbz(r, g, b):
+    table = _get_universal_blue_table()
     best_dbz = 15
     best_dist = 10 ** 9
-    for dbz, sr, sg, sb in UNIVERSAL_BLUE_STOPS:
-        dist = (r - sr) ** 2 + (g - sg) ** 2 + (b - sb) ** 2
+    for dbz, sr, sg, sb in table:
+        # Distância RGB ponderada (mais fiel à percepção humana de matiz)
+        dist = 2 * (r - sr) ** 2 + 4 * (g - sg) ** 2 + 3 * (b - sb) ** 2
         if dist < best_dist:
             best_dist = dist
             best_dbz = dbz
@@ -601,8 +655,9 @@ def _fetch_radar_tile_image(host, path, scheme, z, tx, ty):
 
 def query_radar_pixel(lat, lng):
     """
-    Lê exatamente o pixel clicado no mosaico de radar RainViewer (zoom nativo 7),
-    decodificando a refletividade (dBZ), classificação operacional e taxa de referência.
+    Lê exatamente o pixel clicado no mosaico de radar RainViewer (Esquema 2 Universal Blue
+    sem suavização, zoom nativo 7), decodificando a refletividade (dBZ) pela tabela oficial
+    da RainViewer, classificação operacional e taxa empírica de referência (Marshall-Palmer).
     """
     radar_meta = get_realtime_radar_tile()
     if not radar_meta.get('ok'):
@@ -613,24 +668,17 @@ def query_radar_pixel(lat, lng):
     zoom = 7
     tx, ty, px, py = _latlng_to_tile_pixel(lat, lng, zoom=zoom, tile_size=256)
 
-    decode_mode = 'raw_dbz'
-    img = None
     try:
-        img = _fetch_radar_tile_image(host, path, scheme=0, z=zoom, tx=tx, ty=ty)
-    except Exception:
-        img = None
+        img = _fetch_radar_tile_image(host, path, scheme=2, z=zoom, tx=tx, ty=ty)
+    except Exception as e:
+        return {'ok': False, 'error': f'Não foi possível ler o tile de radar para esta área: {e}'}
 
     if img is None:
-        decode_mode = 'universal_blue'
-        try:
-            img = _fetch_radar_tile_image(host, path, scheme=2, z=zoom, tx=tx, ty=ty)
-        except Exception as e:
-            return {'ok': False, 'error': f'Não foi possível ler o tile de radar para esta área: {e}'}
+        return {'ok': False, 'error': 'Tile de radar indisponível para esta área.'}
 
     r, g, b, a = img.getpixel((px, py))
-
-    # Busca cor visual do pixel (Esquema 2) se usamos esquema 0 para leitura exata
     swatch_hex = f"#{r:02x}{g:02x}{b:02x}"
+
     if a == 0:
         return {
             'ok': True,
@@ -641,20 +689,22 @@ def query_radar_pixel(lat, lng):
             'classification': 'Sem eco de chuva detectado neste pixel',
             'badge_color': '#64748b',
             'ref_mmh': 0.0,
+            'ref_mmh_label': '0 mm/h',
             'updated_brt': radar_meta.get('updated_brt'),
             'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
             'source': radar_meta.get('source'),
         }
 
-    if decode_mode == 'raw_dbz':
-        dbz = (r & 127) - 32
-        is_snow = bool(r & 128)
-    else:
-        dbz = _match_universal_blue_dbz(r, g, b)
-        is_snow = False
-
+    dbz = _match_universal_blue_dbz(r, g, b)
     cls_label, badge_color = _classify_dbz(dbz)
-    ref_mmh = _dbz_to_marshall_palmer_mmh(dbz)
+
+    # Acima de 55 dBZ a relação empírica Marshall-Palmer satura por influência de gelo/granizo
+    if dbz > 55:
+        ref_mmh = None
+        ref_mmh_label = '> 100 mm/h (possível granizo — Z–R saturada)'
+    else:
+        ref_mmh = _dbz_to_marshall_palmer_mmh(dbz)
+        ref_mmh_label = f'~{ref_mmh} mm/h'
 
     return {
         'ok': True,
@@ -662,12 +712,12 @@ def query_radar_pixel(lat, lng):
         'lat': float(lat),
         'lng': float(lng),
         'dbz': int(dbz),
-        'is_snow': is_snow,
         'classification': cls_label,
         'badge_color': badge_color,
         'pixel_hex': swatch_hex,
-        'decode_mode': decode_mode,
+        'decode_mode': 'universal_blue_official',
         'ref_mmh': ref_mmh,
+        'ref_mmh_label': ref_mmh_label,
         'updated_brt': radar_meta.get('updated_brt'),
         'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
         'source': radar_meta.get('source'),

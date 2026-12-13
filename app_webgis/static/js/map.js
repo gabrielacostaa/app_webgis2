@@ -1124,10 +1124,10 @@ document.addEventListener("DOMContentLoaded", function() {
                     if (r && r.ok) {
                         if (r.has_rain) {
                             html += `<div class="d-flex align-items-center gap-2 mb-1">`;
-                            html += `<span class="badge text-white fs-6" style="background-color:${r.badge_color || '#0284c7'};">${r.dbz} dBZ</span>`;
+                            html += `<span class="badge text-white fs-6" style="background-color:${r.badge_color || '#0284c7'};">~${r.dbz} dBZ</span>`;
                             html += `<span class="fw-semibold text-dark">${r.classification}</span>`;
                             html += `</div>`;
-                            html += `<div class="small text-secondary">Ref. empírica (Marshall–Palmer): <strong>~${r.ref_mmh} mm/h</strong></div>`;
+                            html += `<div class="small text-secondary">Ref. empírica (Marshall–Palmer): <strong>${r.ref_mmh_label || ('~' + r.ref_mmh + ' mm/h')}</strong></div>`;
                         } else {
                             html += `<div class="small text-secondary fw-semibold"><i class="bi bi-cloud-sun me-1"></i>${r.classification}</div>`;
                         }
