@@ -460,6 +460,50 @@ body {
     box-shadow: var(--shadow-lg) !important;
 }
 
+.gis-glass-legend {
+    position: absolute;
+    right: 16px;
+    bottom: 26px;
+    z-index: 950;
+    width: 268px;
+    max-width: calc(100vw - 32px);
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.78);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    color: #F8FAFC;
+    font-size: 11px;
+    pointer-events: auto;
+}
+
+.gis-legend-body {
+    max-height: 230px;
+    overflow-y: auto;
+    padding-right: 2px;
+    color: #E2E8F0;
+}
+
+.gis-legend-body::-webkit-scrollbar {
+    width: 4px;
+}
+
+.gis-legend-body::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.4);
+    border-radius: 4px;
+}
+
+.gis-glass-legend.collapsed .gis-legend-body {
+    display: none;
+}
+
+.gis-glass-legend.collapsed .border-bottom {
+    border-bottom: none !important;
+    padding-bottom: 0 !important;
+    margin-bottom: 0 !important;
+}
+
 .legend-line-dashed-red {
     display: inline-block;
     width: 24px;

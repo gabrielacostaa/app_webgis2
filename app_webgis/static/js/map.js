@@ -103,19 +103,34 @@ document.addEventListener("DOMContentLoaded", function() {
     // Gerenciador de Legenda Dinâmica
     var activeLegendItems = {};
 
+    // Botão de Recolher/Expandir Legenda Flutuante
+    var btnToggleLegend = document.getElementById('btnToggleLegend');
+    var mapLegendCard = document.getElementById('mapLegendCard');
+    var iconToggleLegend = document.getElementById('iconToggleLegend');
+    if (btnToggleLegend && mapLegendCard) {
+        btnToggleLegend.addEventListener('click', function() {
+            mapLegendCard.classList.toggle('collapsed');
+            if (iconToggleLegend) {
+                iconToggleLegend.className = mapLegendCard.classList.contains('collapsed')
+                    ? 'bi bi-chevron-up'
+                    : 'bi bi-chevron-down';
+            }
+        });
+    }
+
     function updateDynamicLegend() {
         var container = document.getElementById('map-legend-content');
         if (!container) return;
 
         var keys = Object.keys(activeLegendItems);
         if (keys.length === 0) {
-            container.innerHTML = '<div class="text-muted fst-italic py-1" style="font-size: 10px;">Nenhuma camada ativa</div>';
+            container.innerHTML = '<div class="text-white-50 fst-italic py-1" style="font-size: 10.5px;">Nenhuma camada ativa</div>';
             return;
         }
 
         var html = '';
         keys.forEach(function(key) {
-            html += '<div class="d-flex align-items-center gap-2 mb-1.5">' + activeLegendItems[key] + '</div>';
+            html += '<div class="d-flex align-items-center gap-2 mb-2">' + activeLegendItems[key] + '</div>';
         });
         container.innerHTML = html;
     }
@@ -716,9 +731,13 @@ document.addEventListener("DOMContentLoaded", function() {
                     radarTileLayer._layerIdKey = 'rain_radar';
                     radarTileLayer.legendHtml =
                         '<div class="w-100">' +
-                            '<div class="fw-semibold mb-0.5"><i class="bi bi-broadcast text-info me-1"></i>Radar Chuva (Agora - ' + (data.updated_hhmm || '') + ')</div>' +
-                            '<div style="height:8px;border-radius:4px;background:linear-gradient(90deg,#7dd3fc,#0284c7,#facc15,#f97316,#dc2626,#9333ea);"></div>' +
-                            '<div class="d-flex justify-content-between" style="font-size:9px;opacity:0.85;"><span>Fraca</span><span>Moderada</span><span>Forte</span><span>Extrema</span></div>' +
+                            '<div class="d-flex justify-content-between align-items-center mb-1">' +
+                                '<span class="fw-semibold text-white"><i class="bi bi-broadcast text-info me-1"></i>Radar Chuva (Tempo Real)</span>' +
+                                '<span class="badge bg-info-subtle text-info" style="font-size:8.5px;">' + (data.updated_hhmm || '') + ' BRT</span>' +
+                            '</div>' +
+                            '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#88ddee 0%,#0077aa 22%,#003388 42%,#ffee00 62%,#ff7700 76%,#cc0000 90%,#cc00cc 100%);"></div>' +
+                            '<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>Leve</span><span>Moderada</span><span>Forte</span><span>Severa</span></div>' +
+                            '<div class="d-flex justify-content-between text-info" style="font-size:8px;opacity:0.9;"><span>0,5 mm/h</span><span>5 mm/h</span><span>25 mm/h</span><span>60+ mm/h</span></div>' +
                         '</div>';
                     activeLegendItems['rain_radar'] = radarTileLayer.legendHtml;
                     updateDynamicLegend();
@@ -832,9 +851,12 @@ document.addEventListener("DOMContentLoaded", function() {
                     era5TileLayer._layerIdKey = 'rain_era5';
                     era5TileLayer.legendHtml =
                         '<div class="w-100">' +
-                            `<div class="fw-semibold mb-0.5"><i class="bi bi-cloud-rain-fill text-info me-1"></i>ERA5-Land GEE (${pStart} a ${pEnd})</div>` +
-                            '<div style="height:8px;border-radius:4px;background:linear-gradient(90deg,#e0f2fe,#7dd3fc,#38bdf8,#0284c7,#1d4ed8,#7c3aed,#db2777,#dc2626);"></div>' +
-                            `<div class="d-flex justify-content-between" style="font-size:9px;opacity:0.85;"><span>0,5 mm</span><span>${Math.round(maxMm/2)} mm</span><span>${maxMm}+ mm</span></div>` +
+                            '<div class="d-flex justify-content-between align-items-center mb-1">' +
+                                '<span class="fw-semibold text-white"><i class="bi bi-cloud-rain-fill text-info me-1"></i>ERA5-Land (GEE)</span>' +
+                                `<span class="badge bg-primary-subtle text-info" style="font-size:8.5px;">${pStart}–${pEnd}</span>` +
+                            '</div>' +
+                            '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#e0f2fe,#7dd3fc,#38bdf8,#0284c7,#1d4ed8,#7c3aed,#db2777,#dc2626);"></div>' +
+                            `<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>0,5 mm</span><span>${Math.round(maxMm/4)} mm</span><span>${Math.round(maxMm/2)} mm</span><span>${maxMm}+ mm</span></div>` +
                         '</div>';
                     activeLegendItems['rain_era5'] = era5TileLayer.legendHtml;
                     updateDynamicLegend();
