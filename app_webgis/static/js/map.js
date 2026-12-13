@@ -732,13 +732,13 @@ document.addEventListener("DOMContentLoaded", function() {
                     radarTileLayer.legendHtml =
                         '<div class="w-100">' +
                             '<div class="d-flex justify-content-between align-items-center mb-1">' +
-                                '<span class="fw-semibold text-white"><i class="bi bi-broadcast text-info me-1"></i>Radar Refletividade (dBZ)</span>' +
+                                '<span class="fw-semibold text-white"><i class="bi bi-broadcast text-info me-1"></i>Radar: Refletividade (dBZ)</span>' +
                                 '<span class="badge bg-info-subtle text-info" style="font-size:8.5px;">' + (data.updated_hhmm || '') + ' BRT</span>' +
                             '</div>' +
-                            '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#88ddee 0%,#0077aa 22%,#003388 42%,#ffee00 62%,#ff7700 76%,#cc0000 90%,#cc00cc 100%);"></div>' +
-                            '<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>Fraca</span><span>Moderada</span><span>Forte</span><span>Severa</span></div>' +
-                            '<div class="d-flex justify-content-between text-info" style="font-size:8px;opacity:0.9;"><span>20 dBZ</span><span>35 dBZ</span><span>45 dBZ</span><span>55+ dBZ</span></div>' +
-                            '<div class="text-white-50 mt-0.5" style="font-size:7.5px;opacity:0.8;">Fonte: RainViewer (Mosaico DECEA/INEA — qualitativo)</div>' +
+                            '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#88ddee 0%,#00a3e0 22%,#005588 42%,#ffee00 58%,#ffaa00 72%,#c10000 86%,#ff77ff 100%);"></div>' +
+                            '<div class="d-flex justify-content-between text-info fw-semibold mt-0.5" style="font-size:8px;"><span>20 dBZ</span><span>30 dBZ</span><span>40 dBZ</span><span>50+ dBZ</span></div>' +
+                            '<div class="d-flex justify-content-between text-white-50" style="font-size:8px;"><span>Fraca</span><span>Moderada</span><span>Forte</span><span>Severa</span></div>' +
+                            '<div class="text-white-50 mt-0.5" style="font-size:7.5px;opacity:0.85;">Refletividade de radar (dBZ) &ne; medição pluviométrica direta.<br>Fonte: RainViewer (Universal Blue • DECEA/INEA)</div>' +
                         '</div>';
                     activeLegendItems['rain_radar'] = radarTileLayer.legendHtml;
                     updateDynamicLegend();
@@ -1120,20 +1120,35 @@ document.addEventListener("DOMContentLoaded", function() {
                 if (item.kind === 'radar') {
                     const r = item.res;
                     html += '<div class="mb-2 p-2 rounded-2 bg-light border">';
-                    html += '<div class="fw-bold text-info-emphasis mb-1"><i class="bi bi-broadcast text-info me-1"></i>Radar Meteorológico (Tempo Real)</div>';
+                    html += '<div class="fw-bold text-info-emphasis mb-1.5"><i class="bi bi-broadcast text-info me-1"></i>Radar Meteorológico (Tempo Real)</div>';
                     if (r && r.ok) {
                         if (r.has_rain) {
-                            html += `<div class="d-flex align-items-center gap-2 mb-1">`;
-                            html += `<span class="badge text-white fs-6" style="background-color:${r.badge_color || '#0284c7'};">~${r.dbz} dBZ</span>`;
-                            html += `<span class="fw-semibold text-dark">${r.classification}</span>`;
-                            html += `</div>`;
-                            html += `<div class="small text-secondary">Ref. empírica (Marshall–Palmer): <strong>${r.ref_mmh_label || ('~' + r.ref_mmh + ' mm/h')}</strong></div>`;
+                            const swatch = `<span class="d-inline-block rounded-1 border me-1 align-middle" style="width:11px;height:11px;background:${r.pixel_hex || r.badge_color};"></span>`;
+                            html += '<div class="d-flex flex-column gap-1.5">';
+                            // Produto 1: Refletividade do radar (dBZ)
+                            html += '<div class="p-1.5 rounded bg-body border">';
+                            html += '<div class="text-uppercase text-muted fw-bold" style="font-size:8.5px;letter-spacing:0.4px;">1. Refletividade do Radar (dBZ)</div>';
+                            html += `<div class="d-flex align-items-center justify-content-between mt-0.5"><span class="badge text-white" style="background-color:${r.badge_color || '#0284c7'};font-size:12px;">~${r.dbz} dBZ</span><span class="font-monospace text-muted" style="font-size:9px;">${swatch}${r.pixel_rgba_hex || ''} (Δ=${r.rgba_delta})</span></div>`;
+                            html += '</div>';
+                            // Produto 2: Classificação qualitativa
+                            html += '<div class="p-1.5 rounded bg-body border">';
+                            html += '<div class="text-uppercase text-muted fw-bold" style="font-size:8.5px;letter-spacing:0.4px;">2. Classificação Qualitativa</div>';
+                            html += `<div class="fw-bold text-dark mt-0.5" style="font-size:11px;">${r.classification}</div>`;
+                            html += '</div>';
+                            // Produto 3: Intensidade estimada (empírica, não pluviométrica)
+                            html += '<div class="p-1.5 rounded bg-body border">';
+                            html += '<div class="text-uppercase text-muted fw-bold" style="font-size:8.5px;letter-spacing:0.4px;">3. Intensidade Estimada (Empírica)</div>';
+                            html += `<div class="fw-bold text-primary mt-0.5" style="font-size:11px;">${r.ref_mmh_label || ('~' + r.ref_mmh + ' mm/h')}</div>`;
+                            html += '<div class="text-muted fst-italic" style="font-size:8.5px;">Estimativa via relação Z–R (Marshall–Palmer) &ne; medição pluviométrica direta.</div>';
+                            html += '</div>';
+                            html += '</div>';
+                            html += `<div class="text-muted mt-1.5" style="font-size:9px;"><i class="bi bi-check2-circle text-success me-1"></i>${r.match_quality || ''} (${r.palette_source === 'rainviewer_official_csv' ? 'Tabela CSV oficial RainViewer' : 'Tabela calibrada Universal Blue'})</div>`;
                         } else {
                             html += `<div class="small text-secondary fw-semibold"><i class="bi bi-cloud-sun me-1"></i>${r.classification}</div>`;
                         }
-                        html += `<div class="text-muted mt-1" style="font-size:10px;">Atualizado: ${r.updated_brt || ''}</div>`;
-                        html += `<div class="text-muted font-monospace" style="font-size:9.5px;">Pixel: ${r.tile_info || ''}</div>`;
-                        html += `<div class="text-muted" style="font-size:9px;">Fonte: ${r.source || 'RainViewer'}</div>`;
+                        html += `<div class="text-muted mt-1" style="font-size:9.5px;">Atualizado: ${r.updated_brt || ''}</div>`;
+                        html += `<div class="text-muted font-monospace" style="font-size:9px;">Amostragem nativa: ${r.tile_info || ''} (smooth=0, sem reamostragem)</div>`;
+                        html += `<div class="text-muted" style="font-size:8.5px;">Fonte: ${r.source || 'RainViewer'}</div>`;
                     } else {
                         html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
                     }

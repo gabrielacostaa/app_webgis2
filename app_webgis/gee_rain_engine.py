@@ -18,34 +18,35 @@ _GPM_TILE_CACHE = {}    # key -> (expires_at, payload_dict)
 _RADAR_CACHE = {'expires_at': 0, 'payload': None}
 _RADAR_TILE_IMG_CACHE = {}  # (path, scheme, z, tx, ty) -> (expires_at, PIL.Image RGBA)
 _UNIVERSAL_BLUE_TABLE_CACHE = None
+_UNIVERSAL_BLUE_SOURCE = 'calibrated_fallback'
 
-# Tabela calibrada oficial Universal Blue (Esquema 2 do RainViewer) -> (dBZ, R, G, B)
+# Tabela calibrada oficial Universal Blue (Esquema 2 do RainViewer) -> (dBZ, R, G, B, A)
 # Usada como fallback caso o CSV oficial da RainViewer não responda
 UNIVERSAL_BLUE_STOPS = [
-    (5,  136, 221, 238),
-    (10, 100, 200, 234),
-    (15,  50, 180, 228),
-    (20,   0, 163, 224),  # #00a3e0 oficial RainViewer
-    (25,   0, 124, 180),
-    (30,   0,  85, 136),  # #005588 oficial RainViewer
-    (35, 255, 238,   0),  # #ffee00
-    (40, 255, 170,   0),  # #ffaa00 oficial RainViewer
-    (45, 230,  85,   0),
-    (50, 193,   0,   0),  # #c10000 oficial RainViewer
-    (55, 150,   0,  75),
-    (60, 255, 119, 255),  # #ff77ff oficial RainViewer
-    (65, 255, 200, 255),
+    (5,  136, 221, 238, 128),
+    (10, 100, 200, 234, 180),
+    (15,  50, 180, 228, 220),
+    (20,   0, 163, 224, 255),  # #00a3e0ff oficial RainViewer
+    (25,   0, 124, 180, 255),
+    (30,   0,  85, 136, 255),  # #005588ff oficial RainViewer
+    (35, 255, 238,   0, 255),  # #ffee00ff
+    (40, 255, 170,   0, 255),  # #ffaa00ff oficial RainViewer
+    (45, 230,  85,   0, 255),
+    (50, 193,   0,   0, 255),  # #c10000ff oficial RainViewer
+    (55, 150,   0,  75, 255),
+    (60, 255, 119, 255, 255),  # #ff77ffff oficial RainViewer
+    (65, 255, 200, 255, 255),
 ]
 
 
 def _get_universal_blue_table():
     """
-    Carrega e cacheia a tabela oficial dBZ -> RGB do esquema 'Universal Blue' (Scheme 2)
-    diretamente do CSV oficial da RainViewer, com fallback para UNIVERSAL_BLUE_STOPS.
+    Carrega e cacheia a tabela oficial dBZ -> RGBA do esquema 'Universal Blue' (Scheme 2)
+    diretamente do CSV oficial da RainViewer, preservando também o canal Alpha (transparência).
     """
-    global _UNIVERSAL_BLUE_TABLE_CACHE
+    global _UNIVERSAL_BLUE_TABLE_CACHE, _UNIVERSAL_BLUE_SOURCE
     if _UNIVERSAL_BLUE_TABLE_CACHE is not None:
-        return _UNIVERSAL_BLUE_TABLE_CACHE
+        return _UNIVERSAL_BLUE_TABLE_CACHE, _UNIVERSAL_BLUE_SOURCE
 
     parsed = []
     try:
@@ -77,14 +78,19 @@ def _get_universal_blue_table():
                                     g_v = int(hx[2:4], 16)
                                     b_v = int(hx[4:6], 16)
                                     if 0 <= dbz_val <= 70:
-                                        parsed.append((dbz_val, r_v, g_v, b_v))
+                                        parsed.append((dbz_val, r_v, g_v, b_v, a_val))
                             except Exception:
                                 continue
     except Exception as e:
         print(f"[!] Aviso ao baixar tabela CSV oficial RainViewer (usando fallback calibrado): {e}")
 
-    _UNIVERSAL_BLUE_TABLE_CACHE = parsed if len(parsed) >= 10 else list(UNIVERSAL_BLUE_STOPS)
-    return _UNIVERSAL_BLUE_TABLE_CACHE
+    if len(parsed) >= 10:
+        _UNIVERSAL_BLUE_TABLE_CACHE = parsed
+        _UNIVERSAL_BLUE_SOURCE = 'rainviewer_official_csv'
+    else:
+        _UNIVERSAL_BLUE_TABLE_CACHE = list(UNIVERSAL_BLUE_STOPS)
+        _UNIVERSAL_BLUE_SOURCE = 'calibrated_fallback'
+    return _UNIVERSAL_BLUE_TABLE_CACHE, _UNIVERSAL_BLUE_SOURCE
 
 ERA5_DATASET = 'ECMWF/ERA5_LAND/DAILY_AGGR'
 GPM_DATASET = 'NASA/GPM_L3/IMERG_V07'
@@ -609,17 +615,24 @@ def _dbz_to_marshall_palmer_mmh(dbz):
         return 0.0
 
 
-def _match_universal_blue_dbz(r, g, b):
-    table = _get_universal_blue_table()
+def _match_universal_blue_dbz(r, g, b, a=255):
+    """
+    Compara o pixel RGBA contra a tabela Universal Blue (incluindo canal Alpha/transparência).
+    Retorna (dbz, euclidean_rgba_delta, palette_source).
+    """
+    import math
+    table, source = _get_universal_blue_table()
     best_dbz = 15
-    best_dist = 10 ** 9
-    for dbz, sr, sg, sb in table:
-        # Distância RGB ponderada (mais fiel à percepção humana de matiz)
-        dist = 2 * (r - sr) ** 2 + 4 * (g - sg) ** 2 + 3 * (b - sb) ** 2
-        if dist < best_dist:
-            best_dist = dist
+    best_weighted = 10 ** 9
+    best_delta = 0.0
+    for dbz, sr, sg, sb, sa in table:
+        # Distância ponderada RGB + peso para canal alpha (transparência)
+        weighted = 2 * (r - sr) ** 2 + 4 * (g - sg) ** 2 + 3 * (b - sb) ** 2 + 1.5 * (a - sa) ** 2
+        if weighted < best_weighted:
+            best_weighted = weighted
             best_dbz = dbz
-    return best_dbz
+            best_delta = math.sqrt((r - sr) ** 2 + (g - sg) ** 2 + (b - sb) ** 2 + (a - sa) ** 2)
+    return best_dbz, round(best_delta, 1), source
 
 
 def _fetch_radar_tile_image(host, path, scheme, z, tx, ty):
@@ -678,30 +691,43 @@ def query_radar_pixel(lat, lng):
 
     r, g, b, a = img.getpixel((px, py))
     swatch_hex = f"#{r:02x}{g:02x}{b:02x}"
+    swatch_rgba_hex = f"#{r:02x}{g:02x}{b:02x}{a:02x}"
 
-    if a == 0:
+    # Descarta pixels transparentes ou resíduos de antialiasing de borda (alpha < 16)
+    if a < 16:
         return {
             'ok': True,
             'has_rain': False,
             'lat': float(lat),
             'lng': float(lng),
             'dbz': None,
-            'classification': 'Sem eco de chuva detectado neste pixel',
+            'classification': 'Sem eco de precipitação detectado neste pixel',
             'badge_color': '#64748b',
+            'pixel_rgba': [r, g, b, a],
+            'pixel_hex': swatch_rgba_hex,
             'ref_mmh': 0.0,
-            'ref_mmh_label': '0 mm/h',
+            'ref_mmh_label': '0 mm/h (sem eco de radar)',
+            'sampling_note': f"Tile nativo Z{zoom} sem suavização (smooth=0, snow=0); pixel ({px},{py}) lido antes de reamostragem no navegador.",
             'updated_brt': radar_meta.get('updated_brt'),
             'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
             'source': radar_meta.get('source'),
         }
 
-    dbz = _match_universal_blue_dbz(r, g, b)
+    dbz, rgba_delta, palette_source = _match_universal_blue_dbz(r, g, b, a)
     cls_label, badge_color = _classify_dbz(dbz)
+
+    # Qualidade do casamento RGB/RGBA (detecta desvios por compressão/renderização)
+    if rgba_delta <= 5.0:
+        match_quality = 'Correspondência exata com a tabela Universal Blue'
+    elif rgba_delta <= 30.0:
+        match_quality = 'Correspondência aproximada (variação leve de renderização/compressão)'
+    else:
+        match_quality = 'Aproximação cromática (pixel de borda ou transparência parcial)'
 
     # Acima de 55 dBZ a relação empírica Marshall-Palmer satura por influência de gelo/granizo
     if dbz > 55:
         ref_mmh = None
-        ref_mmh_label = '> 100 mm/h (possível granizo — Z–R saturada)'
+        ref_mmh_label = '> 100 mm/h (possível granizo — relação Z–R saturada)'
     else:
         ref_mmh = _dbz_to_marshall_palmer_mmh(dbz)
         ref_mmh_label = f'~{ref_mmh} mm/h'
@@ -711,13 +737,24 @@ def query_radar_pixel(lat, lng):
         'has_rain': True,
         'lat': float(lat),
         'lng': float(lng),
+        # Produto 1: Refletividade do radar (grandeza física medida em dBZ)
         'dbz': int(dbz),
+        # Produto 2: Classificação qualitativa operacional da intensidade
         'classification': cls_label,
         'badge_color': badge_color,
-        'pixel_hex': swatch_hex,
-        'decode_mode': 'universal_blue_official',
+        # Produto 3: Estimativa empírica de intensidade de precipitação (NÃO é medição pluviométrica direta)
         'ref_mmh': ref_mmh,
         'ref_mmh_label': ref_mmh_label,
+        'zr_formula': 'Marshall–Palmer (Z = 200·R^1.6) — estimativa empírica, não medição pluviométrica direta',
+        # Metadados de auditoria de decodificação e amostragem
+        'pixel_hex': swatch_hex,
+        'pixel_rgba_hex': swatch_rgba_hex,
+        'pixel_rgba': [r, g, b, a],
+        'rgba_delta': rgba_delta,
+        'match_quality': match_quality,
+        'palette_source': palette_source,
+        'decode_mode': 'universal_blue_rgba_unsmoothed',
+        'sampling_note': f"Pixel nativo Z{zoom} ({px},{py}) extraído de tile sem suavização (smooth=0, snow=0), antes de reamostragem no navegador.",
         'updated_brt': radar_meta.get('updated_brt'),
         'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
         'source': radar_meta.get('source'),
