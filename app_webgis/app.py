@@ -744,6 +744,7 @@ def upgrade_db():
         print("Aviso no seed de camadas:", e)
 
     # Garante a camada Setores Censitários 2022 (IBGE - RJ) mesmo em bancos já existentes
+    # e remove eventuais duplicatas causadas por inicialização simultânea de workers do Gunicorn
     try:
         exists_setores = conn.execute(
             "SELECT id FROM layers WHERE filename = ?",
@@ -755,9 +756,16 @@ def upgrade_db():
                 ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 'Censo Demográfico - IBGE')
             )
             conn.commit()
+        conn.execute("""
+            DELETE FROM layers
+            WHERE id NOT IN (
+                SELECT MIN(id) FROM layers GROUP BY filename
+            )
+        """)
+        conn.commit()
     except Exception as e:
         conn.rollback()
-        print("Aviso ao registrar camada setores_censitarios2022:", e)
+        print("Aviso ao registrar/deduplicar camada setores_censitarios2022:", e)
     users_cols = [
         ('role_level', 'TEXT DEFAULT "user"'),
         ('email', 'TEXT'),
@@ -1442,8 +1450,15 @@ upgrade_db()
 @app.route('/')
 def index():
     conn = get_db_connection()
-    layers = conn.execute('SELECT * FROM layers WHERE is_active = 1').fetchall()
+    raw_layers = conn.execute('SELECT * FROM layers WHERE is_active = 1 ORDER BY id ASC').fetchall()
     conn.close()
+    seen_fn = set()
+    layers = []
+    for l in raw_layers:
+        fn = (l['filename'] or '').strip().lower()
+        if fn not in seen_fn:
+            seen_fn.add(fn)
+            layers.append(l)
     return render_template('index.html', layers=layers, rj_municipalities=RJ_MUNICIPALITIES, brazil_ufs=BRAZIL_UFS, brazil_states=BRAZIL_STATES)
 
 @app.route('/login', methods=['GET', 'POST'])
@@ -1706,7 +1721,12 @@ def get_layers():
     conn.close()
     
     layers_data = []
+    seen_fn = set()
     for row in layers:
+        fn = (row['filename'] or '').strip().lower()
+        if fn in seen_fn:
+            continue
+        seen_fn.add(fn)
         layers_data.append({
             'id': row['id'],
             'name': row['name'],
