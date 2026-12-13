@@ -142,6 +142,87 @@ BRAZIL_UFS = [
     'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'
 ]
 
+BRAZIL_STATES = [
+    ('AC', 'Acre'), ('AL', 'Alagoas'), ('AP', 'Amapá'), ('AM', 'Amazonas'),
+    ('BA', 'Bahia'), ('CE', 'Ceará'), ('DF', 'Distrito Federal'), ('ES', 'Espírito Santo'),
+    ('GO', 'Goiás'), ('MA', 'Maranhão'), ('MT', 'Mato Grosso'), ('MS', 'Mato Grosso do Sul'),
+    ('MG', 'Minas Gerais'), ('PA', 'Pará'), ('PB', 'Paraíba'), ('PR', 'Paraná'),
+    ('PE', 'Pernambuco'), ('PI', 'Piauí'), ('RJ', 'Rio de Janeiro'), ('RN', 'Rio Grande do Norte'),
+    ('RS', 'Rio Grande do Sul'), ('RO', 'Rondônia'), ('RR', 'Roraima'), ('SC', 'Santa Catarina'),
+    ('SP', 'São Paulo'), ('SE', 'Sergipe'), ('TO', 'Tocantins')
+]
+
+_MUNICIPIOS_IBGE_CACHE = {}
+
+def get_municipios_by_uf(uf):
+    """
+    Retorna a lista ordenada de todos os municípios oficiais do IBGE para a UF informada
+    (com cache em memória), complementada por eventuais municípios já presentes no banco.
+    """
+    uf_clean = (uf or '').strip().upper()
+    if uf_clean not in BRAZIL_UFS:
+        return []
+
+    ibge_list = _MUNICIPIOS_IBGE_CACHE.get(uf_clean)
+    if ibge_list is None:
+        ibge_list = []
+        try:
+            import urllib.request
+            import json as _json
+            url = f"https://servicodados.ibge.gov.br/api/v1/localidades/estados/{uf_clean}/municipios?orderBy=nome"
+            req = urllib.request.Request(url, headers={'User-Agent': 'MOVMASSA-WebGIS/2.5'})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    data = _json.loads(resp.read().decode('utf-8'))
+                    ibge_list = [str(item.get('nome', '')).strip() for item in data if item.get('nome')]
+                    if ibge_list:
+                        _MUNICIPIOS_IBGE_CACHE[uf_clean] = ibge_list
+        except Exception as e:
+            print(f"[!] Aviso ao consultar municípios IBGE para {uf_clean}: {e}")
+            if uf_clean == 'RJ':
+                ibge_list = list(RJ_MUNICIPALITIES)
+
+    # Conta ocorrências aprovadas por município nessa UF para destaque visual no dropdown
+    counts_by_mun = {}
+    db_names = {}
+    try:
+        conn = get_db_connection()
+        rows = conn.execute("""
+            SELECT municipio, COUNT(*) as total
+            FROM submissions
+            WHERE LOWER(TRIM(status)) = 'aprovado'
+              AND UPPER(TRIM(COALESCE(uf, ''))) = ?
+              AND (
+                submission_type = 'point'
+                OR (lat IS NOT NULL AND lng IS NOT NULL AND CAST(lat AS text) NOT IN ('', '0', '0.0', 'None', 'null'))
+              )
+            GROUP BY municipio
+        """, (uf_clean,)).fetchall()
+        conn.close()
+        for r in rows:
+            m_name = (r['municipio'] or '').strip()
+            if m_name:
+                key = m_name.lower()
+                counts_by_mun[key] = counts_by_mun.get(key, 0) + int(r['total'])
+                if key not in db_names:
+                    db_names[key] = m_name
+    except Exception as e:
+        print(f"[!] Aviso ao contar ocorrências por município ({uf_clean}): {e}")
+
+    # Mescla lista oficial do IBGE com eventuais nomes vindos do banco
+    merged_map = {}
+    for name in ibge_list:
+        merged_map[name.lower()] = name
+    for key, name in db_names.items():
+        if key not in merged_map:
+            merged_map[key] = name
+
+    result = []
+    for key in sorted(merged_map.keys()):
+        name = merged_map[key]
+        result.append({'nome': name, 'count': counts_by_mun.get(key, 0)})
+    return result
+
 BRAZIL_STATE_TO_UF = {
     'acre': 'AC', 'alagoas': 'AL', 'amapá': 'AP', 'amapa': 'AP', 'amazonas': 'AM',
     'bahia': 'BA', 'ceará': 'CE', 'ceara': 'CE', 'distrito federal': 'DF',
@@ -1331,7 +1412,7 @@ def index():
     conn = get_db_connection()
     layers = conn.execute('SELECT * FROM layers WHERE is_active = 1').fetchall()
     conn.close()
-    return render_template('index.html', layers=layers, rj_municipalities=RJ_MUNICIPALITIES, brazil_ufs=BRAZIL_UFS)
+    return render_template('index.html', layers=layers, rj_municipalities=RJ_MUNICIPALITIES, brazil_ufs=BRAZIL_UFS, brazil_states=BRAZIL_STATES)
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -1568,6 +1649,14 @@ def profile():
     return render_template('profile.html')
 
 # --- API e Uploads ---
+
+@app.route('/api/municipios/<uf>')
+def api_municipios_by_uf(uf):
+    uf_clean = (uf or '').strip().upper()
+    if uf_clean not in BRAZIL_UFS:
+        return jsonify({'uf': uf_clean, 'municipios': []}), 400
+    municipios = get_municipios_by_uf(uf_clean)
+    return jsonify({'uf': uf_clean, 'municipios': municipios})
 
 @app.route('/api/reverse_geocode')
 def api_reverse_geocode():
@@ -3176,7 +3265,8 @@ def delete_occurrence(sub_id):
 @app.route('/download_export', methods=['GET', 'POST'])
 def download_export():
     layer_type = request.values.get('layer_type', 'occurrences')
-    municipio_filter = request.values.get('municipio', 'Todos')
+    uf_filter = (request.values.get('uf', 'Todos') or 'Todos').strip()
+    municipio_filter = (request.values.get('municipio', 'Todos') or 'Todos').strip()
     export_format = request.values.get('format', 'shapefile')
     
     if layer_type == 'occurrences':
@@ -3190,15 +3280,18 @@ def download_export():
               )
         """
         params = []
-        if municipio_filter and municipio_filter != 'Todos':
-            query += " AND municipio = ?"
-            params.append(municipio_filter)
+        if uf_filter and uf_filter.lower() != 'todos':
+            query += " AND UPPER(TRIM(COALESCE(uf, ''))) = ?"
+            params.append(uf_filter.upper())
+        if municipio_filter and municipio_filter.lower() != 'todos':
+            query += " AND LOWER(TRIM(COALESCE(municipio, ''))) = ?"
+            params.append(municipio_filter.lower())
             
         points = conn.execute(query, params).fetchall()
         conn.close()
         
         if not points:
-            flash('Nenhuma ocorrência encontrada para os filtros selecionados.', 'warning')
+            flash('Nenhuma ocorrência aprovada encontrada para o Estado / Município selecionado.', 'warning')
             return redirect(url_for('index'))
             
         data_list = []
@@ -3288,7 +3381,12 @@ def download_export():
             })
             
         gdf = gpd.GeoDataFrame(data_list, crs="EPSG:4326")
-        filename_base = f"ocorrencias_{secure_filename(municipio_filter.lower())}"
+        if uf_filter.lower() == 'todos':
+            filename_base = "ocorrencias_brasil_todos"
+        elif municipio_filter.lower() == 'todos':
+            filename_base = f"ocorrencias_{secure_filename(uf_filter.lower())}_todos"
+        else:
+            filename_base = f"ocorrencias_{secure_filename(uf_filter.lower())}_{secure_filename(municipio_filter.lower())}"
     else:
         conn = get_db_connection()
         layer = conn.execute("SELECT * FROM layers WHERE id = ?", (layer_type,)).fetchone()
@@ -3308,6 +3406,7 @@ def download_export():
         gdf = gpd.read_file(filepath)
         filename_base = secure_filename(layer['name'].lower())
 
+    import io
     with tempfile.TemporaryDirectory() as tmpdir:
         if export_format == 'shapefile':
             shp_dir = os.path.join(tmpdir, filename_base)
@@ -3316,16 +3415,26 @@ def download_export():
             gdf.to_file(shp_file, driver='ESRI Shapefile')
             
             zip_path = shutil.make_archive(os.path.join(tmpdir, filename_base), 'zip', shp_dir)
-            return send_from_directory(tmpdir, f"{filename_base}.zip", as_attachment=True)
+            with open(zip_path, 'rb') as f_bin:
+                buf = io.BytesIO(f_bin.read())
+            buf.seek(0)
+            return send_file(buf, as_attachment=True, download_name=f"{filename_base}.zip", mimetype='application/zip')
             
         elif export_format == 'geopackage':
             gpkg_filepath = os.path.join(tmpdir, f"{filename_base}.gpkg")
             gdf.to_file(gpkg_filepath, driver='GPKG')
-            return send_from_directory(tmpdir, f"{filename_base}.gpkg", as_attachment=True)
+            with open(gpkg_filepath, 'rb') as f_bin:
+                buf = io.BytesIO(f_bin.read())
+            buf.seek(0)
+            return send_file(buf, as_attachment=True, download_name=f"{filename_base}.gpkg", mimetype='application/geopackage+sqlite3')
             
         else: # geojson
             geojson_filepath = os.path.join(tmpdir, f"{filename_base}.geojson")
             gdf.to_file(geojson_filepath, driver='GeoJSON')
+            with open(geojson_filepath, 'rb') as f_bin:
+                buf = io.BytesIO(f_bin.read())
+            buf.seek(0)
+            return send_file(buf, as_attachment=True, download_name=f"{filename_base}.geojson", mimetype='application/geo+json')
 # --- Sincronização Bidirecional Nuvem (Render / Web) <-> Desktop Local ---
 SYNC_SECRET = os.environ.get('MOVMASSA_SYNC_SECRET', 'movmassa_angra_sync_key_2026')
 CLOUD_SYNC_URL = os.environ.get('CLOUD_SYNC_URL', 'https://movmassa.onrender.com')

@@ -94,31 +94,37 @@
             <form action="{{ url_for('download_export') }}" method="GET">
                 <div class="mb-1.5">
                     <label class="form-label mb-1">Camada ou Ocorrências</label>
-                    <select name="layer_type" class="form-select form-select-sm">
+                    <select name="layer_type" id="exportLayerTypeSelect" class="form-select form-select-sm">
                         <option value="occurrences" selected>Pontos de Deslizamento (Curadoria)</option>
                         {% for l in layers %}
                         <option value="{{ l.id }}">{{ l.name }} ({{ l.category }})</option>
                         {% endfor %}
                     </select>
                 </div>
-                <div class="row g-1 mb-2">
-                    <div class="col-6">
+                <div id="exportGeoFilters">
+                    <div class="mb-1.5">
+                        <label class="form-label mb-1">Estado (UF)</label>
+                        <select name="uf" id="exportUfSelect" class="form-select form-select-sm">
+                            <option value="Todos" selected>Todos os Estados (Brasil)</option>
+                            {% for uf_code, uf_name in brazil_states %}
+                            <option value="{{ uf_code }}">{{ uf_code }} - {{ uf_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-1.5">
                         <label class="form-label mb-1">Município</label>
-                        <select name="municipio" class="form-select form-select-sm">
-                            <option value="Angra dos Reis" selected>Angra dos Reis</option>
-                            <option value="Todos">Todos</option>
-                            <option value="Paraty">Paraty</option>
-                            <option value="Mangaratiba">Mangaratiba</option>
+                        <select name="municipio" id="exportMunicipioSelect" class="form-select form-select-sm">
+                            <option value="Todos" selected>Todos os Municípios</option>
                         </select>
                     </div>
-                    <div class="col-6">
-                        <label class="form-label mb-1">Formato</label>
-                        <select name="format" class="form-select form-select-sm">
-                            <option value="shapefile">Shapefile (.zip)</option>
-                            <option value="geopackage">GeoPackage (.gpkg)</option>
-                            <option value="geojson">GeoJSON (.geojson)</option>
-                        </select>
-                    </div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">Formato</label>
+                    <select name="format" class="form-select form-select-sm">
+                        <option value="shapefile">Shapefile (.zip)</option>
+                        <option value="geopackage">GeoPackage (.gpkg)</option>
+                        <option value="geojson">GeoJSON (.geojson)</option>
+                    </select>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm rounded-3 w-100 fw-bold d-flex align-items-center justify-content-center gap-1 py-1.5 shadow-sm" style="font-size: 11.5px;">
                     <i class="bi bi-file-earmark-arrow-down fs-6"></i> Baixar Arquivo Espacial
@@ -449,6 +455,62 @@ document.addEventListener('DOMContentLoaded', function() {
             } else if (v.length > 0) {
                 e.target.value = '(' + v;
             }
+        });
+    }
+
+    // Cascata Estado (27 UFs) -> Municípios no Download Espacial
+    const exportLayerSelect = document.getElementById('exportLayerTypeSelect');
+    const exportGeoFilters = document.getElementById('exportGeoFilters');
+    const exportUfSelect = document.getElementById('exportUfSelect');
+    const exportMunSelect = document.getElementById('exportMunicipioSelect');
+
+    if (exportLayerSelect && exportGeoFilters) {
+        function toggleExportGeoFilters() {
+            exportGeoFilters.style.display = (exportLayerSelect.value === 'occurrences') ? '' : 'none';
+        }
+        exportLayerSelect.addEventListener('change', toggleExportGeoFilters);
+        toggleExportGeoFilters();
+    }
+
+    if (exportUfSelect && exportMunSelect) {
+        exportUfSelect.addEventListener('change', function() {
+            const uf = this.value;
+            if (!uf || uf === 'Todos') {
+                exportMunSelect.innerHTML = '<option value="Todos" selected>Todos os Municípios (Brasil)</option>';
+                return;
+            }
+            exportMunSelect.innerHTML = '<option value="Todos" selected>Carregando municípios...</option>';
+            exportMunSelect.disabled = true;
+
+            fetch(`/api/municipios/${encodeURIComponent(uf)}`)
+                .then(r => r.json())
+                .then(async data => {
+                    let list = (data && Array.isArray(data.municipios)) ? data.municipios : [];
+                    if (list.length === 0) {
+                        try {
+                            const ibgeResp = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${encodeURIComponent(uf)}/municipios?orderBy=nome`);
+                            if (ibgeResp.ok) {
+                                const ibgeData = await ibgeResp.json();
+                                list = ibgeData.map(m => ({ nome: m.nome, count: 0 }));
+                            }
+                        } catch (e) {}
+                    }
+                    let html = `<option value="Todos" selected>Todos os Municípios (${uf})</option>`;
+                    list.forEach(item => {
+                        const nome = item.nome || item;
+                        const count = item.count || 0;
+                        const label = count > 0 ? `${nome} (${count})` : nome;
+                        const safeVal = String(nome).replace(/"/g, '&quot;');
+                        html += `<option value="${safeVal}">${label}</option>`;
+                    });
+                    exportMunSelect.innerHTML = html;
+                })
+                .catch(() => {
+                    exportMunSelect.innerHTML = `<option value="Todos" selected>Todos os Municípios (${uf})</option>`;
+                })
+                .finally(() => {
+                    exportMunSelect.disabled = false;
+                });
         });
     }
 });
