@@ -745,7 +745,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     layerControl.addOverlay(radarTileLayer, 'Radar de Chuva (Tempo Real)');
 
                     if (radarStatusLabel) {
-                        radarStatusLabel.innerHTML = `<i class="bi bi-broadcast text-info me-1"></i>Atualizado às ${data.updated_hhmm || ''} (BRT)`;
+                        radarStatusLabel.innerHTML = `<i class="bi bi-broadcast text-info me-1"></i>${data.updated_hhmm || ''} BRT • Clique na chuva p/ ver o pixel`;
                     }
                 } else if (radarStatusLabel) {
                     radarStatusLabel.innerHTML = `<span class="text-warning">${(data && data.error) || 'Radar indisponível no momento.'}</span>`;
@@ -1056,20 +1056,45 @@ document.addEventListener("DOMContentLoaded", function() {
         });
     }
 
-    // Clique no mapa para consultar precipitação exata via GEE (NASA GPM IMERG V07 e/ou ERA5-Land)
+    // Clique no mapa para inspecionar o pixel de precipitação em QUALQUER camada de chuva ativa
+    // (Radar dBZ, NASA GPM IMERG V07 e/ou ECMWF ERA5-Land)
+    function updateMapRainCursor() {
+        const mapEl = document.getElementById('map');
+        if (!mapEl) return;
+        const anyRainActive = !!(
+            (radarInput && radarInput.checked)
+            || (gpmInput && gpmInput.checked && activeGpmMeta)
+            || (era5Input && era5Input.checked && activeEra5Meta)
+        );
+        mapEl.style.cursor = anyRainActive ? 'crosshair' : '';
+    }
+
+    if (radarInput) radarInput.addEventListener('change', updateMapRainCursor);
+    if (gpmInput) gpmInput.addEventListener('change', updateMapRainCursor);
+    if (era5Input) era5Input.addEventListener('change', updateMapRainCursor);
+
     map.on('click', function(e) {
+        const useRadar = !!(radarInput && radarInput.checked);
         const useGpm = !!(activeGpmMeta && gpmInput && gpmInput.checked);
         const useEra5 = !!(activeEra5Meta && era5Input && era5Input.checked);
-        if (!useGpm && !useEra5) return;
+        if (!useRadar && !useGpm && !useEra5) return;
 
         const lat = e.latlng.lat.toFixed(5);
         const lng = e.latlng.lng.toFixed(5);
-        const popup = L.popup()
+        const popup = L.popup({ maxWidth: 320 })
             .setLatLng(e.latlng)
-            .setContent('<div class="small"><span class="spinner-border spinner-border-sm text-primary me-1"></span>Consultando precipitação no Google Earth Engine...</div>')
+            .setContent('<div class="small"><span class="spinner-border spinner-border-sm text-primary me-1"></span>Inspecionando pixel de precipitação...</div>')
             .openOn(map);
 
         const reqs = [];
+        if (useRadar) {
+            reqs.push(
+                fetch(`/api/rain/radar/point?lat=${lat}&lng=${lng}`)
+                    .then(r => r.json())
+                    .then(res => ({ kind: 'radar', res }))
+                    .catch(() => ({ kind: 'radar', res: { ok: false, error: 'Erro ao ler pixel do radar.' } }))
+            );
+        }
         if (useGpm) {
             reqs.push(
                 fetch(`/api/rain/gpm/point?lat=${lat}&lng=${lng}&mode=${encodeURIComponent(activeGpmMeta.mode)}&start_iso=${encodeURIComponent(activeGpmMeta.start_iso)}&end_iso=${encodeURIComponent(activeGpmMeta.end_iso)}`)
@@ -1088,16 +1113,40 @@ document.addEventListener("DOMContentLoaded", function() {
         }
 
         Promise.all(reqs).then(results => {
-            let html = '<div style="font-size:11.5px;">';
+            let html = '<div style="font-size:11.5px; min-width: 230px;">';
+            html += '<div class="fw-bold text-dark border-bottom pb-1 mb-2"><i class="bi bi-crosshair text-primary me-1"></i>Inspeção de Pixel — Chuva</div>';
+
             results.forEach(item => {
+                if (item.kind === 'radar') {
+                    const r = item.res;
+                    html += '<div class="mb-2 p-2 rounded-2 bg-light border">';
+                    html += '<div class="fw-bold text-info-emphasis mb-1"><i class="bi bi-broadcast text-info me-1"></i>Radar Meteorológico (Tempo Real)</div>';
+                    if (r && r.ok) {
+                        if (r.has_rain) {
+                            html += `<div class="d-flex align-items-center gap-2 mb-1">`;
+                            html += `<span class="badge text-white fs-6" style="background-color:${r.badge_color || '#0284c7'};">${r.dbz} dBZ</span>`;
+                            html += `<span class="fw-semibold text-dark">${r.classification}</span>`;
+                            html += `</div>`;
+                            html += `<div class="small text-secondary">Ref. empírica (Marshall–Palmer): <strong>~${r.ref_mmh} mm/h</strong></div>`;
+                        } else {
+                            html += `<div class="small text-secondary fw-semibold"><i class="bi bi-cloud-sun me-1"></i>${r.classification}</div>`;
+                        }
+                        html += `<div class="text-muted mt-1" style="font-size:10px;">Atualizado: ${r.updated_brt || ''}</div>`;
+                        html += `<div class="text-muted font-monospace" style="font-size:9.5px;">Pixel: ${r.tile_info || ''}</div>`;
+                        html += `<div class="text-muted" style="font-size:9px;">Fonte: ${r.source || 'RainViewer'}</div>`;
+                    } else {
+                        html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
+                    }
+                    html += '</div>';
+                }
                 if (item.kind === 'gpm') {
                     const r = item.res;
-                    html += '<div class="mb-2">';
-                    html += '<div class="fw-bold text-success mb-0.5"><i class="bi bi-globe-americas me-1"></i>NASA GPM IMERG V07 (GEE)</div>';
+                    html += '<div class="mb-2 p-2 rounded-2 bg-light border">';
+                    html += '<div class="fw-bold text-success mb-1"><i class="bi bi-globe-americas me-1"></i>NASA GPM IMERG V07 (GEE)</div>';
                     if (r && typeof r.value !== 'undefined') {
-                        const lbl = r.mode === 'latest_30m' ? 'Taxa' : `Acumulado (${activeGpmMeta.hours}h)`;
+                        const lbl = r.mode === 'latest_30m' ? 'Taxa do Pixel' : `Acumulado (${activeGpmMeta.hours}h)`;
                         html += `<div><strong>${lbl}:</strong> <span class="badge bg-success fs-6">${r.value} ${r.unit}</span></div>`;
-                        html += `<div class="small text-muted">Ref.: ${activeGpmMeta.end_brt}</div>`;
+                        html += `<div class="text-muted mt-1" style="font-size:10px;">Ref.: ${activeGpmMeta.end_brt} • Res.: ~11 km</div>`;
                     } else {
                         html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
                     }
@@ -1105,18 +1154,18 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
                 if (item.kind === 'era5') {
                     const r = item.res;
-                    html += '<div class="mb-1">';
-                    html += '<div class="fw-bold text-primary mb-0.5"><i class="bi bi-cloud-rain-heavy-fill me-1"></i>ECMWF ERA5-Land (GEE)</div>';
+                    html += '<div class="mb-2 p-2 rounded-2 bg-light border">';
+                    html += '<div class="fw-bold text-primary mb-1"><i class="bi bi-cloud-rain-heavy-fill me-1"></i>ECMWF ERA5-Land (GEE)</div>';
                     if (r && typeof r.precipitation_mm !== 'undefined') {
-                        html += `<div><strong>Acumulado:</strong> <span class="badge bg-primary fs-6">${r.precipitation_mm} mm</span></div>`;
-                        html += `<div class="small text-muted">Período: ${fmtBrDate(r.period_start)} a ${fmtBrDate(r.period_end)}</div>`;
+                        html += `<div><strong>Acumulado do Pixel:</strong> <span class="badge bg-primary fs-6">${r.precipitation_mm} mm</span></div>`;
+                        html += `<div class="text-muted mt-1" style="font-size:10px;">Período: ${fmtBrDate(r.period_start)} a ${fmtBrDate(r.period_end)} • Res.: ~9 km</div>`;
                     } else {
                         html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
                     }
                     html += '</div>';
                 }
             });
-            html += `<div class="small text-muted border-top pt-1 mt-1">Coord: ${lat}, ${lng}</div></div>`;
+            html += `<div class="text-muted font-monospace" style="font-size:9.5px;"><i class="bi bi-geo-alt me-1"></i>WGS84: ${lat}, ${lng}</div></div>`;
             popup.setContent(html);
         });
     });

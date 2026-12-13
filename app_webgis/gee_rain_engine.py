@@ -16,6 +16,23 @@ _GEE_CLIENT_EMAIL = None
 _ERA5_TILE_CACHE = {}   # key -> (expires_at, payload_dict)
 _GPM_TILE_CACHE = {}    # key -> (expires_at, payload_dict)
 _RADAR_CACHE = {'expires_at': 0, 'payload': None}
+_RADAR_TILE_IMG_CACHE = {}  # (path, scheme, z, tx, ty) -> (expires_at, PIL.Image RGBA)
+
+# Tabela de referência Universal Blue (Esquema 2) -> (dBZ, R, G, B) para fallback caso esquema 0 não esteja disponível
+UNIVERSAL_BLUE_STOPS = [
+    (5,  136, 221, 238),
+    (15,  96, 192, 230),
+    (20,  48, 160, 220),
+    (25,   0, 119, 170),
+    (30,   0,  85, 150),
+    (35,   0,  51, 136),
+    (40, 255, 238,   0),
+    (45, 255, 170,   0),
+    (50, 255, 119,   0),
+    (55, 204,   0,   0),
+    (60, 170,   0,  85),
+    (65, 204,   0, 204),
+]
 
 ERA5_DATASET = 'ECMWF/ERA5_LAND/DAILY_AGGR'
 GPM_DATASET = 'NASA/GPM_L3/IMERG_V07'
@@ -484,14 +501,174 @@ def get_realtime_radar_tile():
         brt_dt = datetime.fromtimestamp(ts, tz=timezone.utc) - timedelta(hours=3)
         payload = {
             'ok': True,
+            'host': host,
+            'path': path,
             'tile_url': tile_url,
             'timestamp_utc': ts,
             'updated_brt': brt_dt.strftime('%d/%m/%Y %H:%M (BRT)'),
             'updated_hhmm': brt_dt.strftime('%H:%M'),
-            'source': 'RainViewer Radar Meteorológico (Tempo Real)',
+            'source': 'RainViewer Radar Meteorológico (Mosaico DECEA/INEA)',
         }
         _RADAR_CACHE['payload'] = payload
         _RADAR_CACHE['expires_at'] = now + 120
         return payload
     except Exception as e:
         return {'ok': False, 'error': f'Erro ao consultar radar meteorológico: {e}'}
+
+
+def _latlng_to_tile_pixel(lat, lng, zoom=7, tile_size=256):
+    """Converte (lat, lng) WGS84 em índice de tile Web Mercator (tx, ty) e pixel exato (px, py)."""
+    import math
+    lat_clamped = max(min(float(lat), 85.05112878), -85.05112878)
+    lng_f = float(lng)
+    n = 2 ** zoom
+    x_float = (lng_f + 180.0) / 360.0 * n
+    lat_rad = math.radians(lat_clamped)
+    y_float = (1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * n
+
+    tx = int(math.floor(x_float)) % n
+    ty = max(0, min(n - 1, int(math.floor(y_float))))
+    px = max(0, min(tile_size - 1, int((x_float - math.floor(x_float)) * tile_size)))
+    py = max(0, min(tile_size - 1, int((y_float - math.floor(y_float)) * tile_size)))
+    return tx, ty, px, py
+
+
+def _classify_dbz(dbz):
+    if dbz < 15:
+        return 'Garoa muito fraca / Eco residual', '#38bdf8'
+    if dbz < 25:
+        return 'Chuva Fraca', '#0284c7'
+    if dbz < 35:
+        return 'Chuva Moderada', '#1d4ed8'
+    if dbz < 45:
+        return 'Chuva Forte', '#eab308'
+    if dbz < 55:
+        return 'Chuva Muito Forte / Tempestade', '#f97316'
+    return 'Tempestade Severa (Possível Granizo)', '#dc2626'
+
+
+def _dbz_to_marshall_palmer_mmh(dbz):
+    """Estimativa empírica de referência (Marshall-Palmer: Z = 200 * R^1.6)."""
+    try:
+        z_lin = 10.0 ** (float(dbz) / 10.0)
+        rate = (z_lin / 200.0) ** (1.0 / 1.6)
+        return round(rate, 2)
+    except Exception:
+        return 0.0
+
+
+def _match_universal_blue_dbz(r, g, b):
+    best_dbz = 15
+    best_dist = 10 ** 9
+    for dbz, sr, sg, sb in UNIVERSAL_BLUE_STOPS:
+        dist = (r - sr) ** 2 + (g - sg) ** 2 + (b - sb) ** 2
+        if dist < best_dist:
+            best_dist = dist
+            best_dbz = dbz
+    return best_dbz
+
+
+def _fetch_radar_tile_image(host, path, scheme, z, tx, ty):
+    """Baixa e cacheia por 2 minutos o PNG 256x256 de um tile do RainViewer."""
+    import io
+    from PIL import Image
+
+    key = (path, scheme, z, tx, ty)
+    now = time.time()
+    cached = _RADAR_TILE_IMG_CACHE.get(key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    # Limpeza simples de cache antigo para manter RAM mínima
+    if len(_RADAR_TILE_IMG_CACHE) > 40:
+        for k in list(_RADAR_TILE_IMG_CACHE.keys()):
+            if _RADAR_TILE_IMG_CACHE[k][0] <= now:
+                _RADAR_TILE_IMG_CACHE.pop(k, None)
+
+    url = f"{host}{path}/256/{z}/{tx}/{ty}/{scheme}/0_0.png"
+    req = urllib.request.Request(
+        url,
+        headers={'User-Agent': 'MOVMASSA-WebGIS/2.5 (contato@movmassa.com.br)'}
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        if resp.status != 200:
+            return None
+        raw = resp.read()
+    img = Image.open(io.BytesIO(raw)).convert('RGBA')
+    _RADAR_TILE_IMG_CACHE[key] = (now + 120, img)
+    return img
+
+
+def query_radar_pixel(lat, lng):
+    """
+    Lê exatamente o pixel clicado no mosaico de radar RainViewer (zoom nativo 7),
+    decodificando a refletividade (dBZ), classificação operacional e taxa de referência.
+    """
+    radar_meta = get_realtime_radar_tile()
+    if not radar_meta.get('ok'):
+        return {'ok': False, 'error': radar_meta.get('error') or 'Radar indisponível no momento.'}
+
+    host = radar_meta.get('host', 'https://tilecache.rainviewer.com')
+    path = radar_meta.get('path', '')
+    zoom = 7
+    tx, ty, px, py = _latlng_to_tile_pixel(lat, lng, zoom=zoom, tile_size=256)
+
+    decode_mode = 'raw_dbz'
+    img = None
+    try:
+        img = _fetch_radar_tile_image(host, path, scheme=0, z=zoom, tx=tx, ty=ty)
+    except Exception:
+        img = None
+
+    if img is None:
+        decode_mode = 'universal_blue'
+        try:
+            img = _fetch_radar_tile_image(host, path, scheme=2, z=zoom, tx=tx, ty=ty)
+        except Exception as e:
+            return {'ok': False, 'error': f'Não foi possível ler o tile de radar para esta área: {e}'}
+
+    r, g, b, a = img.getpixel((px, py))
+
+    # Busca cor visual do pixel (Esquema 2) se usamos esquema 0 para leitura exata
+    swatch_hex = f"#{r:02x}{g:02x}{b:02x}"
+    if a == 0:
+        return {
+            'ok': True,
+            'has_rain': False,
+            'lat': float(lat),
+            'lng': float(lng),
+            'dbz': None,
+            'classification': 'Sem eco de chuva detectado neste pixel',
+            'badge_color': '#64748b',
+            'ref_mmh': 0.0,
+            'updated_brt': radar_meta.get('updated_brt'),
+            'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
+            'source': radar_meta.get('source'),
+        }
+
+    if decode_mode == 'raw_dbz':
+        dbz = (r & 127) - 32
+        is_snow = bool(r & 128)
+    else:
+        dbz = _match_universal_blue_dbz(r, g, b)
+        is_snow = False
+
+    cls_label, badge_color = _classify_dbz(dbz)
+    ref_mmh = _dbz_to_marshall_palmer_mmh(dbz)
+
+    return {
+        'ok': True,
+        'has_rain': True,
+        'lat': float(lat),
+        'lng': float(lng),
+        'dbz': int(dbz),
+        'is_snow': is_snow,
+        'classification': cls_label,
+        'badge_color': badge_color,
+        'pixel_hex': swatch_hex,
+        'decode_mode': decode_mode,
+        'ref_mmh': ref_mmh,
+        'updated_brt': radar_meta.get('updated_brt'),
+        'tile_info': f"Z{zoom} ({tx}, {ty}) • px ({px}, {py})",
+        'source': radar_meta.get('source'),
+    }

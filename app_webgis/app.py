@@ -1571,6 +1571,15 @@ def api_rain_radar():
     res = gee_rain_engine.get_realtime_radar_tile()
     return jsonify(res), (200 if res.get('ok') else 503)
 
+@app.route('/api/rain/radar/point')
+def api_rain_radar_point():
+    lat = parse_coordinate_value(request.args.get('lat'))
+    lng = parse_coordinate_value(request.args.get('lng'))
+    if lat is None or lng is None or not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+        return jsonify({'ok': False, 'error': 'Coordenadas lat/lng inválidas.'}), 400
+    res = gee_rain_engine.query_radar_pixel(lat, lng)
+    return jsonify(res), (200 if res.get('ok') else 503)
+
 @app.route('/api/rain/era5')
 def api_rain_era5():
     mode = request.args.get('mode', 'latest_5d').strip()
