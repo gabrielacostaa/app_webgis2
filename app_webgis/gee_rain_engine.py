@@ -14,9 +14,11 @@ _GEE_PROJECT_ID = None
 _GEE_CLIENT_EMAIL = None
 
 _ERA5_TILE_CACHE = {}   # key -> (expires_at, payload_dict)
+_GPM_TILE_CACHE = {}    # key -> (expires_at, payload_dict)
 _RADAR_CACHE = {'expires_at': 0, 'payload': None}
 
 ERA5_DATASET = 'ECMWF/ERA5_LAND/DAILY_AGGR'
+GPM_DATASET = 'NASA/GPM_L3/IMERG_V07'
 ERA5_PALETTE = [
     '#e0f2fe',  # 0.5 mm - chuva muito fraca
     '#7dd3fc',  # chuva fraca
@@ -26,6 +28,16 @@ ERA5_PALETTE = [
     '#7c3aed',  # muito forte
     '#db2777',  # severa
     '#dc2626',  # extrema
+]
+GPM_PALETTE = [
+    '#cffafe',  # fraca
+    '#38bdf8',  # leve
+    '#0284c7',  # moderada
+    '#22c55e',  # moderada-forte
+    '#eab308',  # forte
+    '#f97316',  # muito forte
+    '#ef4444',  # severa
+    '#a855f7',  # extrema
 ]
 
 
@@ -114,7 +126,10 @@ def get_gee_status():
     ok, err = init_gee()
     return {
         'configured': ok,
-        'dataset': ERA5_DATASET,
+        'datasets': {
+            'era5_land': ERA5_DATASET,
+            'gpm_imerg': GPM_DATASET,
+        },
         'project_id': _GEE_PROJECT_ID,
         'service_account': _GEE_CLIENT_EMAIL,
         'error': err,
@@ -280,6 +295,158 @@ def query_era5_point(lat, lng, start_date, end_date):
             'period_end': end_date,
             'precipitation_mm': round(float(val), 2) if val is not None else 0.0,
             'dataset': ERA5_DATASET,
+        }
+    except Exception as e:
+        return {'configured': True, 'error': str(e)}
+
+
+def get_gpm_rain_tile(mode='latest_30m'):
+    """
+    Gera e cacheia a URL de Tiles XYZ (Leaflet) do Google Earth Engine usando
+    NASA GPM IMERG V07 (NASA/GPM_L3/IMERG_V07, banda 'precipitation' em mm/h a cada 30 min).
+    Modos:
+      - 'latest_30m': taxa instantânea mais recente disponível (mm/h)
+      - 'latest_3h':  acumulado das últimas 3h disponíveis (sum * 0.5 = mm)
+      - 'latest_24h': acumulado das últimas 24h disponíveis (sum * 0.5 = mm)
+      - 'latest_72h': acumulado das últimas 72h disponíveis (sum * 0.5 = mm)
+    """
+    ok, err = init_gee()
+    if not ok:
+        return {
+            'configured': False,
+            'error': err,
+            'dataset': GPM_DATASET,
+        }
+
+    mode = (mode or 'latest_30m').strip().lower()
+    now = time.time()
+    cached = _GPM_TILE_CACHE.get(mode)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    try:
+        import ee
+
+        today_utc = datetime.now(timezone.utc)
+        search_start = (today_utc - timedelta(days=7)).strftime('%Y-%m-%d')
+        search_end = (today_utc + timedelta(days=1)).strftime('%Y-%m-%d')
+
+        col_recent = (
+            ee.ImageCollection(GPM_DATASET)
+            .filterDate(search_start, search_end)
+            .select('precipitation')
+        )
+        latest_img = col_recent.sort('system:time_start', False).first()
+        latest_ms = latest_img.get('system:time_start').getInfo()
+        if not latest_ms:
+            return {
+                'configured': True,
+                'error': 'Nenhuma cena recente encontrada no NASA GPM IMERG V07.',
+                'dataset': GPM_DATASET,
+            }
+
+        end_utc = datetime.fromtimestamp(latest_ms / 1000.0, tz=timezone.utc)
+        end_excl_utc = end_utc + timedelta(minutes=30)
+        brazil_bbox = ee.Geometry.Rectangle([-74.5, -34.5, -34.0, 6.0])
+
+        if mode == 'latest_3h':
+            hours = 3
+            start_utc = end_utc - timedelta(hours=hours) + timedelta(minutes=30)
+            img_val = col_recent.filterDate(start_utc.isoformat(), end_excl_utc.isoformat()).sum().multiply(0.5)
+            unit = 'mm'
+            min_val, max_val = 0.5, 60
+        elif mode == 'latest_24h':
+            hours = 24
+            start_utc = end_utc - timedelta(hours=hours) + timedelta(minutes=30)
+            img_val = col_recent.filterDate(start_utc.isoformat(), end_excl_utc.isoformat()).sum().multiply(0.5)
+            unit = 'mm'
+            min_val, max_val = 0.5, 120
+        elif mode == 'latest_72h':
+            hours = 72
+            start_utc = end_utc - timedelta(hours=hours) + timedelta(minutes=30)
+            img_val = col_recent.filterDate(start_utc.isoformat(), end_excl_utc.isoformat()).sum().multiply(0.5)
+            unit = 'mm'
+            min_val, max_val = 0.5, 200
+        else:
+            mode = 'latest_30m'
+            hours = 0.5
+            start_utc = end_utc
+            img_val = latest_img
+            unit = 'mm/h'
+            min_val, max_val = 0.2, 30
+
+        img_masked = img_val.updateMask(img_val.gte(min_val)).clip(brazil_bbox)
+        vis_params = {
+            'min': min_val,
+            'max': max_val,
+            'palette': GPM_PALETTE,
+        }
+        map_id = img_masked.getMapId(vis_params)
+        tile_url = map_id['tile_fetcher'].url_format
+
+        start_brt = start_utc - timedelta(hours=3)
+        end_brt = end_utc - timedelta(hours=3)
+
+        payload = {
+            'configured': True,
+            'tile_url': tile_url,
+            'dataset': GPM_DATASET,
+            'mode': mode,
+            'hours': hours,
+            'unit': unit,
+            'min_val': min_val,
+            'max_val': max_val,
+            'start_iso': start_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'end_iso': end_excl_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'start_brt': start_brt.strftime('%d/%m %H:%M'),
+            'end_brt': end_brt.strftime('%d/%m/%Y %H:%M (BRT)'),
+            'end_hhmm': end_brt.strftime('%d/%m %H:%M'),
+            'palette': GPM_PALETTE,
+        }
+        # Cache por 10 minutos (cadência do GPM é 30 min)
+        _GPM_TILE_CACHE[mode] = (now + 600, payload)
+        return payload
+    except Exception as e:
+        return {
+            'configured': True,
+            'error': f'Erro ao gerar camada NASA GPM IMERG V07 no GEE: {e}',
+            'dataset': GPM_DATASET,
+        }
+
+
+def query_gpm_point(lat, lng, mode='latest_30m', start_iso=None, end_iso=None):
+    """Consulta o valor exato (mm/h ou mm acumulado) no ponto clicado via NASA GPM IMERG V07."""
+    ok, err = init_gee()
+    if not ok:
+        return {'configured': False, 'error': err}
+
+    try:
+        import ee
+        mode = (mode or 'latest_30m').strip().lower()
+        col = ee.ImageCollection(GPM_DATASET).filterDate(start_iso, end_iso).select('precipitation')
+        if mode == 'latest_30m':
+            img = col.sort('system:time_start', False).first()
+            unit = 'mm/h'
+        else:
+            img = col.sum().multiply(0.5)
+            unit = 'mm'
+
+        pt = ee.Geometry.Point([float(lng), float(lat)])
+        val = img.reduceRegion(
+            reducer=ee.Reducer.first(),
+            geometry=pt,
+            scale=11132,
+            bestEffort=True
+        ).get('precipitation').getInfo()
+
+        return {
+            'configured': True,
+            'lat': float(lat),
+            'lng': float(lng),
+            'mode': mode,
+            'unit': unit,
+            'value': round(float(val), 2) if val is not None else 0.0,
+            'dataset': GPM_DATASET,
         }
     except Exception as e:
         return {'configured': True, 'error': str(e)}

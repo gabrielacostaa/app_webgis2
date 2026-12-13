@@ -732,12 +732,13 @@ document.addEventListener("DOMContentLoaded", function() {
                     radarTileLayer.legendHtml =
                         '<div class="w-100">' +
                             '<div class="d-flex justify-content-between align-items-center mb-1">' +
-                                '<span class="fw-semibold text-white"><i class="bi bi-broadcast text-info me-1"></i>Radar Chuva (Tempo Real)</span>' +
+                                '<span class="fw-semibold text-white"><i class="bi bi-broadcast text-info me-1"></i>Radar Refletividade (dBZ)</span>' +
                                 '<span class="badge bg-info-subtle text-info" style="font-size:8.5px;">' + (data.updated_hhmm || '') + ' BRT</span>' +
                             '</div>' +
                             '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#88ddee 0%,#0077aa 22%,#003388 42%,#ffee00 62%,#ff7700 76%,#cc0000 90%,#cc00cc 100%);"></div>' +
-                            '<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>Leve</span><span>Moderada</span><span>Forte</span><span>Severa</span></div>' +
-                            '<div class="d-flex justify-content-between text-info" style="font-size:8px;opacity:0.9;"><span>0,5 mm/h</span><span>5 mm/h</span><span>25 mm/h</span><span>60+ mm/h</span></div>' +
+                            '<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>Fraca</span><span>Moderada</span><span>Forte</span><span>Severa</span></div>' +
+                            '<div class="d-flex justify-content-between text-info" style="font-size:8px;opacity:0.9;"><span>20 dBZ</span><span>35 dBZ</span><span>45 dBZ</span><span>55+ dBZ</span></div>' +
+                            '<div class="text-white-50 mt-0.5" style="font-size:7.5px;opacity:0.8;">Fonte: RainViewer (Mosaico DECEA/INEA — qualitativo)</div>' +
                         '</div>';
                     activeLegendItems['rain_radar'] = radarTileLayer.legendHtml;
                     updateDynamicLegend();
@@ -775,9 +776,129 @@ document.addEventListener("DOMContentLoaded", function() {
                     radarTileLayer = null;
                 }
                 if (radarStatusLabel) {
-                    radarStatusLabel.textContent = 'Chuva acontecendo agora (RainViewer)';
+                    radarStatusLabel.textContent = 'Refletividade em tempo real (RainViewer)';
                 }
             }
+        });
+    }
+
+    // --- Camada NASA GPM IMERG V07 via Google Earth Engine ---
+    const gpmInput = document.getElementById('layer_rain_gpm');
+    const gpmStatusLabel = document.getElementById('gpmStatusLabel');
+    const gpmControlsBox = document.getElementById('gpmControlsBox');
+    const gpmModeSelect = document.getElementById('gpmModeSelect');
+    const gpmOpacityRange = document.getElementById('gpmOpacityRange');
+    const gpmOpacityVal = document.getElementById('gpmOpacityVal');
+    const gpmFeedbackMsg = document.getElementById('gpmFeedbackMsg');
+
+    let gpmTileLayer = null;
+    let activeGpmMeta = null;
+
+    function loadGpmLayer() {
+        if (!gpmInput || !gpmInput.checked) return;
+        const mode = gpmModeSelect ? gpmModeSelect.value : 'latest_30m';
+
+        if (gpmStatusLabel) {
+            gpmStatusLabel.innerHTML = '<span class="spinner-border spinner-border-sm text-success" style="width:9px;height:9px;"></span> Processando NASA GPM IMERG V07...';
+        }
+        if (gpmFeedbackMsg) {
+            gpmFeedbackMsg.innerHTML = '<span class="text-info">Consultando NASA/GPM_L3/IMERG_V07 no GEE...</span>';
+        }
+
+        fetch(`/api/rain/gpm?mode=${encodeURIComponent(mode)}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!gpmInput.checked) return;
+                if (data && data.tile_url) {
+                    if (gpmTileLayer) {
+                        map.removeLayer(gpmTileLayer);
+                        layerControl.removeLayer(gpmTileLayer);
+                    }
+                    const opacity = gpmOpacityRange ? parseFloat(gpmOpacityRange.value) : 0.7;
+                    gpmTileLayer = L.tileLayer(data.tile_url, {
+                        opacity: opacity,
+                        maxZoom: 18,
+                        zIndex: 445,
+                        attribution: '&copy; NASA/JAXA GPM IMERG V07 (GEE)'
+                    }).addTo(map);
+
+                    activeGpmMeta = data;
+                    const unit = data.unit || 'mm/h';
+                    const minV = data.min_val || 0.2;
+                    const maxV = data.max_val || 30;
+                    const modeTag = (data.mode === 'latest_30m') ? `${data.end_hhmm} BRT` : `${data.hours}h até ${data.end_hhmm}`;
+
+                    gpmTileLayer._layerIdKey = 'rain_gpm';
+                    gpmTileLayer.legendHtml =
+                        '<div class="w-100">' +
+                            '<div class="d-flex justify-content-between align-items-center mb-1">' +
+                                '<span class="fw-semibold text-white"><i class="bi bi-globe-americas text-success me-1"></i>NASA GPM IMERG V07</span>' +
+                                `<span class="badge bg-success-subtle text-success" style="font-size:8.5px;">${modeTag}</span>` +
+                            '</div>' +
+                            '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#cffafe,#38bdf8,#0284c7,#22c55e,#eab308,#f97316,#ef4444,#a855f7);"></div>' +
+                            `<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>${minV} ${unit}</span><span>${Math.round(maxV/3)} ${unit}</span><span>${Math.round(2*maxV/3)} ${unit}</span><span>${maxV}+ ${unit}</span></div>` +
+                            '<div class="text-white-50 mt-0.5" style="font-size:7.5px;opacity:0.8;">Fonte: NASA/GPM_L3/IMERG_V07 (~11 km, GEE)</div>' +
+                        '</div>';
+                    activeLegendItems['rain_gpm'] = gpmTileLayer.legendHtml;
+                    updateDynamicLegend();
+                    layerControl.addOverlay(gpmTileLayer, 'NASA GPM IMERG V07 (GEE)');
+
+                    if (gpmStatusLabel) {
+                        gpmStatusLabel.innerHTML = `<span class="text-success">${modeTag} (${unit})</span>`;
+                    }
+                    if (gpmFeedbackMsg) {
+                        gpmFeedbackMsg.innerHTML = `<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Ativo! Clique no mapa para ler o valor exato (${unit}).</span>`;
+                    }
+                } else {
+                    activeGpmMeta = null;
+                    const errMsg = (data && data.error) ? data.error : 'Google Earth Engine não configurado.';
+                    if (gpmStatusLabel) {
+                        gpmStatusLabel.innerHTML = '<span class="text-warning">Aguardando chave GEE</span>';
+                    }
+                    if (gpmFeedbackMsg) {
+                        gpmFeedbackMsg.innerHTML = `<span class="text-warning"><i class="bi bi-exclamation-triangle-fill me-1"></i>${errMsg}</span>`;
+                    }
+                }
+            })
+            .catch(() => {
+                if (gpmFeedbackMsg) {
+                    gpmFeedbackMsg.innerHTML = '<span class="text-danger">Falha ao conectar à API NASA GPM (GEE).</span>';
+                }
+            });
+    }
+
+    if (gpmInput) {
+        gpmInput.addEventListener('change', function() {
+            if (this.checked) {
+                if (gpmControlsBox) gpmControlsBox.classList.remove('d-none');
+                loadGpmLayer();
+            } else {
+                if (gpmControlsBox) gpmControlsBox.classList.add('d-none');
+                activeGpmMeta = null;
+                if (gpmTileLayer) {
+                    delete activeLegendItems['rain_gpm'];
+                    updateDynamicLegend();
+                    map.removeLayer(gpmTileLayer);
+                    layerControl.removeLayer(gpmTileLayer);
+                    gpmTileLayer = null;
+                }
+                if (gpmStatusLabel) {
+                    gpmStatusLabel.textContent = 'Satélite NASA/JAXA — mm/h e acumulado';
+                }
+                if (gpmFeedbackMsg) gpmFeedbackMsg.innerHTML = '';
+            }
+        });
+    }
+
+    if (gpmModeSelect) {
+        gpmModeSelect.addEventListener('change', loadGpmLayer);
+    }
+
+    if (gpmOpacityRange) {
+        gpmOpacityRange.addEventListener('input', function() {
+            const val = parseFloat(this.value);
+            if (gpmOpacityVal) gpmOpacityVal.textContent = Math.round(val * 100) + '%';
+            if (gpmTileLayer) gpmTileLayer.setOpacity(val);
         });
     }
 
@@ -857,6 +978,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             '</div>' +
                             '<div style="height:9px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:linear-gradient(90deg,#e0f2fe,#7dd3fc,#38bdf8,#0284c7,#1d4ed8,#7c3aed,#db2777,#dc2626);"></div>' +
                             `<div class="d-flex justify-content-between text-white-50 mt-0.5" style="font-size:8.5px;"><span>0,5 mm</span><span>${Math.round(maxMm/4)} mm</span><span>${Math.round(maxMm/2)} mm</span><span>${maxMm}+ mm</span></div>` +
+                            '<div class="text-white-50 mt-0.5" style="font-size:7.5px;opacity:0.8;">Fonte: ECMWF/ERA5_LAND/DAILY_AGGR (~9 km, GEE)</div>' +
                         '</div>';
                     activeLegendItems['rain_era5'] = era5TileLayer.legendHtml;
                     updateDynamicLegend();
@@ -934,35 +1056,69 @@ document.addEventListener("DOMContentLoaded", function() {
         });
     }
 
-    // Clique no mapa para consultar precipitação exata (mm) quando ERA5-Land GEE estiver ativo
+    // Clique no mapa para consultar precipitação exata via GEE (NASA GPM IMERG V07 e/ou ERA5-Land)
     map.on('click', function(e) {
-        if (!activeEra5Meta || !era5Input || !era5Input.checked) return;
+        const useGpm = !!(activeGpmMeta && gpmInput && gpmInput.checked);
+        const useEra5 = !!(activeEra5Meta && era5Input && era5Input.checked);
+        if (!useGpm && !useEra5) return;
+
         const lat = e.latlng.lat.toFixed(5);
         const lng = e.latlng.lng.toFixed(5);
         const popup = L.popup()
             .setLatLng(e.latlng)
-            .setContent('<div class="small"><span class="spinner-border spinner-border-sm text-primary me-1"></span>Consultando chuva ERA5-Land (GEE)...</div>')
+            .setContent('<div class="small"><span class="spinner-border spinner-border-sm text-primary me-1"></span>Consultando precipitação no Google Earth Engine...</div>')
             .openOn(map);
 
-        fetch(`/api/rain/era5/point?lat=${lat}&lng=${lng}&start_date=${encodeURIComponent(activeEra5Meta.period_start)}&end_date=${encodeURIComponent(activeEra5Meta.period_end)}`)
-            .then(r => r.json())
-            .then(res => {
-                if (res && typeof res.precipitation_mm !== 'undefined') {
-                    popup.setContent(
-                        `<div style="font-size:11.5px;">` +
-                            `<div class="fw-bold text-primary mb-1"><i class="bi bi-cloud-rain-heavy-fill me-1"></i>Chuva ERA5-Land (GEE)</div>` +
-                            `<div><strong>Acumulado:</strong> <span class="badge bg-primary fs-6">${res.precipitation_mm} mm</span></div>` +
-                            `<div class="small text-muted mt-1">Período: ${fmtBrDate(res.period_start)} a ${fmtBrDate(res.period_end)}</div>` +
-                            `<div class="small text-muted">Coord: ${lat}, ${lng}</div>` +
-                        `</div>`
-                    );
-                } else {
-                    popup.setContent(`<div class="small text-warning">${(res && res.error) || 'Não foi possível consultar este ponto.'}</div>`);
+        const reqs = [];
+        if (useGpm) {
+            reqs.push(
+                fetch(`/api/rain/gpm/point?lat=${lat}&lng=${lng}&mode=${encodeURIComponent(activeGpmMeta.mode)}&start_iso=${encodeURIComponent(activeGpmMeta.start_iso)}&end_iso=${encodeURIComponent(activeGpmMeta.end_iso)}`)
+                    .then(r => r.json())
+                    .then(res => ({ kind: 'gpm', res }))
+                    .catch(() => ({ kind: 'gpm', res: { error: 'Erro na consulta GPM.' } }))
+            );
+        }
+        if (useEra5) {
+            reqs.push(
+                fetch(`/api/rain/era5/point?lat=${lat}&lng=${lng}&start_date=${encodeURIComponent(activeEra5Meta.period_start)}&end_date=${encodeURIComponent(activeEra5Meta.period_end)}`)
+                    .then(r => r.json())
+                    .then(res => ({ kind: 'era5', res }))
+                    .catch(() => ({ kind: 'era5', res: { error: 'Erro na consulta ERA5-Land.' } }))
+            );
+        }
+
+        Promise.all(reqs).then(results => {
+            let html = '<div style="font-size:11.5px;">';
+            results.forEach(item => {
+                if (item.kind === 'gpm') {
+                    const r = item.res;
+                    html += '<div class="mb-2">';
+                    html += '<div class="fw-bold text-success mb-0.5"><i class="bi bi-globe-americas me-1"></i>NASA GPM IMERG V07 (GEE)</div>';
+                    if (r && typeof r.value !== 'undefined') {
+                        const lbl = r.mode === 'latest_30m' ? 'Taxa' : `Acumulado (${activeGpmMeta.hours}h)`;
+                        html += `<div><strong>${lbl}:</strong> <span class="badge bg-success fs-6">${r.value} ${r.unit}</span></div>`;
+                        html += `<div class="small text-muted">Ref.: ${activeGpmMeta.end_brt}</div>`;
+                    } else {
+                        html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
+                    }
+                    html += '</div>';
                 }
-            })
-            .catch(() => {
-                popup.setContent('<div class="small text-danger">Erro ao consultar precipitação no GEE.</div>');
+                if (item.kind === 'era5') {
+                    const r = item.res;
+                    html += '<div class="mb-1">';
+                    html += '<div class="fw-bold text-primary mb-0.5"><i class="bi bi-cloud-rain-heavy-fill me-1"></i>ECMWF ERA5-Land (GEE)</div>';
+                    if (r && typeof r.precipitation_mm !== 'undefined') {
+                        html += `<div><strong>Acumulado:</strong> <span class="badge bg-primary fs-6">${r.precipitation_mm} mm</span></div>`;
+                        html += `<div class="small text-muted">Período: ${fmtBrDate(r.period_start)} a ${fmtBrDate(r.period_end)}</div>`;
+                    } else {
+                        html += `<div class="small text-warning">${(r && r.error) || 'Indisponível'}</div>`;
+                    }
+                    html += '</div>';
+                }
             });
+            html += `<div class="small text-muted border-top pt-1 mt-1">Coord: ${lat}, ${lng}</div></div>`;
+            popup.setContent(html);
+        });
     });
 
 });

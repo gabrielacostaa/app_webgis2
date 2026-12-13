@@ -1730,6 +1730,24 @@ def api_rain_era5_point():
     res = gee_rain_engine.query_era5_point(lat, lng, start_date, end_date)
     return jsonify(res), (200 if 'precipitation_mm' in res else 503)
 
+@app.route('/api/rain/gpm')
+def api_rain_gpm():
+    mode = request.args.get('mode', 'latest_30m').strip()
+    res = gee_rain_engine.get_gpm_rain_tile(mode=mode)
+    return jsonify(res), (200 if res.get('tile_url') else (503 if not res.get('configured') else 500))
+
+@app.route('/api/rain/gpm/point')
+def api_rain_gpm_point():
+    lat = parse_coordinate_value(request.args.get('lat'))
+    lng = parse_coordinate_value(request.args.get('lng'))
+    mode = request.args.get('mode', 'latest_30m').strip()
+    start_iso = request.args.get('start_iso', '').strip()
+    end_iso = request.args.get('end_iso', '').strip()
+    if lat is None or lng is None or not start_iso or not end_iso:
+        return jsonify({'error': 'Parâmetros lat, lng, start_iso e end_iso são obrigatórios.'}), 400
+    res = gee_rain_engine.query_gpm_point(lat, lng, mode=mode, start_iso=start_iso, end_iso=end_iso)
+    return jsonify(res), (200 if 'value' in res else 503)
+
 @app.route('/api/municipios/<uf>')
 def api_municipios_by_uf(uf):
     uf_clean = (uf or '').strip().upper()

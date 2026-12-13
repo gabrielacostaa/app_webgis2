@@ -86,18 +86,48 @@
                 <span class="badge bg-info-subtle text-info rounded-pill px-2 py-0.5" style="font-size: 9px;">GEE / Radar</span>
             </div>
 
-            <!-- Camada 1: Radar Meteorológico em Tempo Real -->
+            <!-- Camada 1: Radar Meteorológico em Tempo Real (Refletividade dBZ) -->
             <div class="gis-layer-item mb-1.5">
                 <label class="form-check-label mb-0 cursor-pointer" for="layer_rain_radar">
                     <div>
-                        <strong class="text-white" style="font-size: 11.5px;">Radar de Chuva (Tempo Real)</strong><br>
-                        <small id="radarStatusLabel" class="text-info" style="font-size: 9.5px;">Chuva acontecendo agora (RainViewer)</small>
+                        <strong class="text-white" style="font-size: 11.5px;">Radar Meteorológico (dBZ)</strong><br>
+                        <small id="radarStatusLabel" class="text-info" style="font-size: 9.5px;">Refletividade em tempo real (RainViewer)</small>
                     </div>
                 </label>
                 <input class="form-check-input ms-2" type="checkbox" id="layer_rain_radar">
             </div>
 
-            <!-- Camada 2: Reanálise ECMWF ERA5-Land via Google Earth Engine -->
+            <!-- Camada 2: NASA GPM IMERG V07 (Quase Tempo Real — GEE) -->
+            <div class="gis-layer-item mb-1.5">
+                <label class="form-check-label mb-0 cursor-pointer" for="layer_rain_gpm">
+                    <div>
+                        <strong class="text-white" style="font-size: 11.5px;">NASA GPM IMERG V07 (GEE)</strong><br>
+                        <small id="gpmStatusLabel" class="text-white-50" style="font-size: 9.5px;">Satélite NASA/JAXA — mm/h e acumulado</small>
+                    </div>
+                </label>
+                <input class="form-check-input ms-2" type="checkbox" id="layer_rain_gpm">
+            </div>
+
+            <!-- Controles da Camada NASA GPM IMERG V07 -->
+            <div id="gpmControlsBox" class="d-none mt-1 mb-1.5 p-2 rounded-3" style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(34, 197, 94, 0.3);">
+                <div class="mb-1.5">
+                    <label class="form-label text-white-50 mb-0.5" style="font-size: 10px;">Janela NASA GPM IMERG V07</label>
+                    <select id="gpmModeSelect" class="form-select form-select-sm" style="font-size: 11px;">
+                        <option value="latest_30m" selected>Taxa instantânea recente (mm/h — 30 min)</option>
+                        <option value="latest_3h">Acumulado últimas 3h (mm)</option>
+                        <option value="latest_24h">Acumulado últimas 24h (mm)</option>
+                        <option value="latest_72h">Acumulado últimas 72h (mm)</option>
+                    </select>
+                </div>
+                <div class="d-flex align-items-center justify-content-between gap-2">
+                    <span class="text-white-50" style="font-size: 10px;">Opacidade</span>
+                    <input type="range" id="gpmOpacityRange" min="0.2" max="1" step="0.1" value="0.7" class="form-range flex-grow-1" style="height: 14px;">
+                    <span id="gpmOpacityVal" class="text-success fw-semibold" style="font-size: 10px;">70%</span>
+                </div>
+                <div id="gpmFeedbackMsg" class="mt-1" style="font-size: 10px;"></div>
+            </div>
+
+            <!-- Camada 3: Reanálise ECMWF ERA5-Land via Google Earth Engine -->
             <div class="gis-layer-item mb-1">
                 <label class="form-check-label mb-0 cursor-pointer" for="layer_rain_era5">
                     <div>
