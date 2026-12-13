@@ -142,6 +142,59 @@ BRAZIL_UFS = [
     'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'
 ]
 
+BRAZIL_STATE_TO_UF = {
+    'acre': 'AC', 'alagoas': 'AL', 'amapá': 'AP', 'amapa': 'AP', 'amazonas': 'AM',
+    'bahia': 'BA', 'ceará': 'CE', 'ceara': 'CE', 'distrito federal': 'DF',
+    'espírito santo': 'ES', 'espirito santo': 'ES', 'goiás': 'GO', 'goias': 'GO',
+    'maranhão': 'MA', 'maranhao': 'MA', 'mato grosso': 'MT', 'mato grosso do sul': 'MS',
+    'minas gerais': 'MG', 'pará': 'PA', 'para': 'PA', 'paraíba': 'PB', 'paraiba': 'PB',
+    'paraná': 'PR', 'parana': 'PR', 'pernambuco': 'PE', 'piauí': 'PI', 'piaui': 'PI',
+    'rio de janeiro': 'RJ', 'rio grande do norte': 'RN', 'rio grande do sul': 'RS',
+    'rondônia': 'RO', 'rondonia': 'RO', 'roraima': 'RR', 'santa catarina': 'SC',
+    'são paulo': 'SP', 'sao paulo': 'SP', 'sergipe': 'SE', 'tocantins': 'TO'
+}
+
+def reverse_geocode_br(lat, lng):
+    """
+    Detecta automaticamente o Município e a UF brasileira a partir das coordenadas (WGS84)
+    usando OpenStreetMap Nominatim (gratuito, sem chave de API).
+    Retorna (municipio, uf) ou (None, None) em caso de falha/offline.
+    """
+    try:
+        import urllib.request
+        import json as _json
+        url = (
+            f"https://nominatim.openstreetmap.org/reverse?format=jsonv2"
+            f"&lat={float(lat):.6f}&lon={float(lng):.6f}&zoom=10&addressdetails=1&accept-language=pt-BR"
+        )
+        req = urllib.request.Request(
+            url,
+            headers={'User-Agent': 'MOVMASSA-WebGIS/2.5 (contato@movmassa.com.br)'}
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            if resp.status != 200:
+                return None, None
+            data = _json.loads(resp.read().decode('utf-8'))
+            addr = data.get('address') or {}
+            municipio = ''
+            for key in ('city', 'town', 'village', 'municipality', 'county'):
+                cand = (addr.get(key) or '').strip()
+                if cand and not cand.lower().startswith('região ') and not cand.lower().startswith('regiao '):
+                    municipio = cand
+                    break
+            uf = ''
+            iso_code = (addr.get('ISO3166-2-lvl4') or '').strip().upper()
+            if iso_code.startswith('BR-') and len(iso_code) == 5:
+                uf = iso_code.split('-', 1)[1]
+            if not uf:
+                state_name = (addr.get('state') or '').strip().lower()
+                uf = BRAZIL_STATE_TO_UF.get(state_name, '')
+            if municipio or uf:
+                return (municipio or None), (uf or None)
+    except Exception as e:
+        print(f"[!] Aviso no reverse geocoding ({lat}, {lng}): {e}")
+    return None, None
+
 class User(UserMixin):
     def __init__(self, id, username, role, role_level='user', email='', nome_completo='', telefone='', matricula='', cpf='', funcao='agente', municipio='Angra dos Reis', uf='RJ'):
         self.id = id
@@ -1516,6 +1569,15 @@ def profile():
 
 # --- API e Uploads ---
 
+@app.route('/api/reverse_geocode')
+def api_reverse_geocode():
+    lat = parse_coordinate_value(request.args.get('lat'))
+    lng = parse_coordinate_value(request.args.get('lng'))
+    if lat is None or lng is None or not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+        return jsonify({'found': False, 'municipio': None, 'uf': None}), 400
+    mun, uf = reverse_geocode_br(lat, lng)
+    return jsonify({'found': bool(mun or uf), 'municipio': mun, 'uf': uf})
+
 @app.route('/api/layers')
 def get_layers():
     conn = get_db_connection()
@@ -1684,8 +1746,16 @@ def upload_point():
     media_json_str = json.dumps(media_list) if media_list else None
     media_filename = media_list[0] if media_list else None
         
-    municipio_val = request.form.get('municipio', '').strip() or (getattr(current_user, 'municipio', 'Angra dos Reis') if current_user.is_authenticated else 'Angra dos Reis')
-    uf_val = request.form.get('uf', '').strip().upper() or (getattr(current_user, 'uf', 'RJ') if current_user.is_authenticated else 'RJ')
+    municipio_form = request.form.get('municipio', '').strip()
+    uf_form = request.form.get('uf', '').strip().upper()
+    municipio_manual = request.form.get('municipio_manual', '0').strip()
+
+    geo_mun, geo_uf = (None, None)
+    if municipio_manual != '1' or not municipio_form:
+        geo_mun, geo_uf = reverse_geocode_br(lat, lng)
+
+    municipio_val = geo_mun or municipio_form or (getattr(current_user, 'municipio', 'Angra dos Reis') if current_user.is_authenticated else 'Angra dos Reis')
+    uf_val = geo_uf or uf_form or (getattr(current_user, 'uf', 'RJ') if current_user.is_authenticated else 'RJ')
     if is_institutional_user(current_user):
         esfera_val = get_esfera_from_level(current_user.role_level, current_user.role)
     else:

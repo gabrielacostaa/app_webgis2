@@ -149,9 +149,10 @@
                         </div>
                         <div class="col-md-5 mb-2">
                             <label class="form-label fw-semibold small">Município da Ocorrência <span class="text-danger">*</span></label>
-                            <input type="text" name="municipio" list="listMunicipiosOcorrencia" class="form-control form-control-sm rounded-3"
-                                   placeholder="Ex: Angra dos Reis"
-                                   value="{{ current_user.municipio if (current_user.is_authenticated and current_user.municipio) else 'Angra dos Reis' }}" required>
+                            <input type="text" name="municipio" id="input_municipio_ocorrencia" list="listMunicipiosOcorrencia" class="form-control form-control-sm rounded-3"
+                                   placeholder="Detectado pelas coordenadas..."
+                                   value="{{ current_user.municipio if (current_user.is_authenticated and current_user.municipio) else '' }}">
+                            <input type="hidden" name="municipio_manual" id="input_municipio_manual" value="0">
                             <datalist id="listMunicipiosOcorrencia">
                                 {% for mun in rj_municipalities %}
                                 <option value="{{ mun }}">
@@ -160,7 +161,7 @@
                         </div>
                         <div class="col-md-3 mb-2">
                             <label class="form-label fw-semibold small">UF <span class="text-danger">*</span></label>
-                            <select name="uf" class="form-select form-select-sm rounded-3" required>
+                            <select name="uf" id="input_uf_ocorrencia" class="form-select form-select-sm rounded-3" required>
                                 {% set default_uf = current_user.uf if (current_user.is_authenticated and current_user.uf) else 'RJ' %}
                                 {% for uf_opt in brazil_ufs %}
                                 <option value="{{ uf_opt }}" {% if uf_opt == default_uf %}selected{% endif %}>{{ uf_opt }}</option>
@@ -224,6 +225,7 @@
                             <input type="text" id="lat" name="lat" class="form-control" placeholder="Latitude (-23.00)" required>
                             <input type="text" id="lng" name="lng" class="form-control" placeholder="Longitude (-44.31)" required>
                         </div>
+                        <div id="geoDetectStatus" class="small text-muted mb-2" style="font-size: 11px; min-height: 16px;"></div>
                         <button type="button" class="btn btn-outline-primary btn-sm w-100 rounded-3" onclick="getLocation()">
                             <i class="bi bi-crosshair me-1"></i> Capturar Minha Localização com GPS
                         </button>
@@ -347,11 +349,57 @@
 
 {% block scripts %}
 <script>
+let geoDetectTimer = null;
+function detectMunicipioFromCoords(forceUpdate) {
+    const latEl = document.getElementById('lat');
+    const lngEl = document.getElementById('lng');
+    const munEl = document.getElementById('input_municipio_ocorrencia');
+    const ufEl = document.getElementById('input_uf_ocorrencia');
+    const manualEl = document.getElementById('input_municipio_manual');
+    const statusEl = document.getElementById('geoDetectStatus');
+    if (!latEl || !lngEl || !munEl) return;
+
+    const latVal = (latEl.value || '').trim().replace(',', '.');
+    const lngVal = (lngEl.value || '').trim().replace(',', '.');
+    const latNum = parseFloat(latVal);
+    const lngNum = parseFloat(lngVal);
+    if (isNaN(latNum) || isNaN(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+        return;
+    }
+
+    if (statusEl) {
+        statusEl.innerHTML = '<i class="bi bi-arrow-repeat text-primary me-1"></i> Detectando município pelas coordenadas...';
+    }
+
+    fetch(`/api/reverse_geocode?lat=${encodeURIComponent(latNum)}&lng=${encodeURIComponent(lngNum)}`)
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.found) {
+                if (forceUpdate || (manualEl && manualEl.value !== '1')) {
+                    if (data.municipio) munEl.value = data.municipio;
+                    if (data.uf && ufEl) ufEl.value = data.uf;
+                    if (manualEl) manualEl.value = '0';
+                }
+                if (statusEl) {
+                    statusEl.innerHTML = `<span class="text-success fw-semibold"><i class="bi bi-check-circle-fill me-1"></i>Localização detectada: ${data.municipio || ''}${data.uf ? ' - ' + data.uf : ''}</span>`;
+                }
+            } else if (statusEl) {
+                statusEl.innerHTML = '';
+            }
+        })
+        .catch(() => {
+            if (statusEl) statusEl.innerHTML = '';
+        });
+}
+
 function getLocation() {
     if (navigator.geolocation) {
         navigator.geolocation.getCurrentPosition(function(position) {
             document.getElementById('lat').value = position.coords.latitude.toFixed(6);
             document.getElementById('lng').value = position.coords.longitude.toFixed(6);
+            const manualEl = document.getElementById('input_municipio_manual');
+            if (manualEl) manualEl.value = '0';
+            detectMunicipioFromCoords(true);
         }, function(error) {
             alert("Erro ao obter localização: " + error.message);
         });
@@ -361,6 +409,32 @@ function getLocation() {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    const latInput = document.getElementById('lat');
+    const lngInput = document.getElementById('lng');
+    const munInput = document.getElementById('input_municipio_ocorrencia');
+    const manualInput = document.getElementById('input_municipio_manual');
+
+    if (munInput && manualInput) {
+        munInput.addEventListener('input', function() {
+            manualInput.value = '1';
+        });
+    }
+
+    function scheduleGeoDetect() {
+        if (manualInput) manualInput.value = '0';
+        clearTimeout(geoDetectTimer);
+        geoDetectTimer = setTimeout(function() { detectMunicipioFromCoords(true); }, 500);
+    }
+
+    if (latInput) {
+        latInput.addEventListener('input', scheduleGeoDetect);
+        latInput.addEventListener('change', scheduleGeoDetect);
+    }
+    if (lngInput) {
+        lngInput.addEventListener('input', scheduleGeoDetect);
+        lngInput.addEventListener('change', scheduleGeoDetect);
+    }
+
     var telInput = document.getElementById('input_telefone_contato');
     if (telInput) {
         telInput.addEventListener('input', function(e) {
