@@ -655,12 +655,27 @@ def upgrade_db():
         except Exception:
             conn.rollback()
 
+    # Migração segura: renomeia defesa_municipal -> defesa_angra preservando o mesmo ID e histórico
+    try:
+        old_mun = conn.execute("SELECT id FROM users WHERE LOWER(username) = 'defesa_municipal'").fetchone()
+        new_angra = conn.execute("SELECT id FROM users WHERE LOWER(username) = 'defesa_angra'").fetchone()
+        if old_mun and not new_angra:
+            conn.execute("UPDATE users SET username = 'defesa_angra' WHERE id = ?", (old_mun['id'],))
+            conn.commit()
+        elif old_mun and new_angra:
+            conn.execute("UPDATE submissions SET user_id = ? WHERE user_id = ?", (new_angra['id'], old_mun['id']))
+            conn.execute("DELETE FROM users WHERE id = ?", (old_mun['id'],))
+            conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print("Aviso na migração defesa_municipal -> defesa_angra:", e)
+
     # Seed / Upsert default users
     default_users = [
         ('admin', generate_password_hash('Admin@123'), 'admin', 'admin_geral', 'admin.geral@geoportal.gov.br', 'Administrador Geral MOVMASSA', '(24) 99999-0000', 'ADM-GERAL-001', '000.000.000-00', 'gestor_agente', 'Angra dos Reis', 'RJ'),
         ('defesa_nacional', generate_password_hash('Defesa@123'), 'admin', 'admin_nacional', 'nacional@defesacivil.gov.br', 'Gestora Defesa Civil Nacional', '(61) 3333-1000', 'GOV-DCN-2026', '111.111.111-11', 'gestor_agente', 'Brasília', 'DF'),
         ('defesa_estadual', generate_password_hash('Defesa@123'), 'admin', 'admin_estadual', 'estadual@defesacivil.rj.gov.br', 'Gestora Defesa Civil Estadual RJ', '(21) 2222-2000', 'EST-DCE-2026', '222.222.222-22', 'gestor_agente', 'Rio de Janeiro', 'RJ'),
-        ('defesa_municipal', generate_password_hash('Defesa@123'), 'admin', 'admin_municipal', 'defesacivil@angra.rj.gov.br', 'Gestora Defesa Civil Municipal Angra', '(24) 3365-3000', 'MUN-DCM-2026', '333.333.333-33', 'gestor_agente', 'Angra dos Reis', 'RJ'),
+        ('defesa_angra', generate_password_hash('Defesa@123'), 'admin', 'admin_municipal', 'defesacivil@angra.rj.gov.br', 'Gestora Defesa Civil Municipal Angra', '(24) 3365-3000', 'MUN-DCM-2026', '333.333.333-33', 'gestor_agente', 'Angra dos Reis', 'RJ'),
         ('defesa_rio', generate_password_hash('Defesa@123'), 'admin', 'admin_municipal', 'defesacivil@rio.rj.gov.br', 'Gestor Defesa Civil Municipal Rio de Janeiro', '(21) 2222-3333', 'MUN-RIO-2026', '666.666.666-66', 'gestor_agente', 'Rio de Janeiro', 'RJ'),
         ('defesa_petropolis', generate_password_hash('Defesa@123'), 'admin', 'admin_municipal', 'defesacivil@petropolis.rj.gov.br', 'Gestor Defesa Civil Municipal Petrópolis', '(24) 2246-9000', 'MUN-PET-2026', '777.777.777-77', 'gestor_agente', 'Petrópolis', 'RJ'),
         ('org', generate_password_hash('Org@123'), 'org', 'org', 'contato@orgamb.org.br', 'Organização Técnica Ambientalista', '(24) 98888-4000', 'ORG-ANG-2026', '444.444.444-44', 'gestor_agente', 'Angra dos Reis', 'RJ'),
@@ -1464,8 +1479,8 @@ def login():
                 'municipio': 'Rio de Janeiro',
                 'uf': 'RJ'
             },
-            'defesa_municipal': {
-                'username': 'defesa_municipal',
+            'defesa_angra': {
+                'username': 'defesa_angra',
                 'passwords': ['Defesa@123', 'defesa123', 'defesa'],
                 'role': 'admin',
                 'role_level': 'admin_municipal',
