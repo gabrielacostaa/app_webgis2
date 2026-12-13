@@ -702,15 +702,24 @@ def upgrade_db():
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ''', (u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11]))
             else:
-                try:
+                # Preserva a senha atual do banco (nunca sobrescreve senha alterada pelo usuário!)
+                # Só preenche password_hash se estiver nulo/vazio
+                cur_row = conn.execute('SELECT password_hash FROM users WHERE username = ?', (uname,)).fetchone()
+                has_hash = bool(cur_row and cur_row['password_hash'] and str(cur_row['password_hash']).strip())
+                if not has_hash:
+                    try:
+                        conn.execute('''
+                            UPDATE users SET password = ?, password_hash = ?, role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE username = ?
+                        ''', (u[1], u[1], u[2], u[3], u[9], u[10], u[11], uname))
+                    except Exception:
+                        conn.rollback()
+                        conn.execute('''
+                            UPDATE users SET password_hash = ?, role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE username = ?
+                        ''', (u[1], u[2], u[3], u[9], u[10], u[11], uname))
+                else:
                     conn.execute('''
-                        UPDATE users SET password = ?, password_hash = ?, role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE username = ?
-                    ''', (u[1], u[1], u[2], u[3], u[9], u[10], u[11], uname))
-                except Exception:
-                    conn.rollback()
-                    conn.execute('''
-                        UPDATE users SET password_hash = ?, role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE username = ?
-                    ''', (u[1], u[2], u[3], u[9], u[10], u[11], uname))
+                        UPDATE users SET role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE username = ?
+                    ''', (u[2], u[3], u[9], u[10], u[11], uname))
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -1470,179 +1479,23 @@ def login():
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '').strip()
-        uname_low = username.lower()
-        
-        BASE_ACCOUNTS = {
-            'admin': {
-                'username': 'admin',
-                'passwords': ['Admin@123', 'admin123', 'admin'],
-                'role': 'admin',
-                'role_level': 'admin_geral',
-                'email': 'admin.geral@geoportal.gov.br',
-                'nome_completo': 'Administrador Geral MOVMASSA',
-                'telefone': '(24) 99999-0000',
-                'matricula': 'ADM-GERAL-001',
-                'cpf': '000.000.000-00',
-                'funcao': 'gestor_agente',
-                'municipio': 'Angra dos Reis',
-                'uf': 'RJ'
-            },
-            'defesa_nacional': {
-                'username': 'defesa_nacional',
-                'passwords': ['Defesa@123', 'defesa123', 'defesa'],
-                'role': 'admin',
-                'role_level': 'admin_nacional',
-                'email': 'nacional@defesacivil.gov.br',
-                'nome_completo': 'Gestora Defesa Civil Nacional',
-                'telefone': '(61) 3333-1000',
-                'matricula': 'GOV-DCN-2026',
-                'cpf': '111.111.111-11',
-                'funcao': 'gestor_agente',
-                'municipio': 'Brasília',
-                'uf': 'DF'
-            },
-            'defesa_estadual': {
-                'username': 'defesa_estadual',
-                'passwords': ['Defesa@123', 'defesa123', 'defesa'],
-                'role': 'admin',
-                'role_level': 'admin_estadual',
-                'email': 'estadual@defesacivil.rj.gov.br',
-                'nome_completo': 'Gestora Defesa Civil Estadual RJ',
-                'telefone': '(21) 2222-2000',
-                'matricula': 'EST-DCE-2026',
-                'cpf': '222.222.222-22',
-                'funcao': 'gestor_agente',
-                'municipio': 'Rio de Janeiro',
-                'uf': 'RJ'
-            },
-            'defesa_angra': {
-                'username': 'defesa_angra',
-                'passwords': ['Defesa@123', 'defesa123', 'defesa'],
-                'role': 'admin',
-                'role_level': 'admin_municipal',
-                'email': 'defesacivil@angra.rj.gov.br',
-                'nome_completo': 'Gestora Defesa Civil Municipal Angra',
-                'telefone': '(24) 3365-3000',
-                'matricula': 'MUN-DCM-2026',
-                'cpf': '333.333.333-33',
-                'funcao': 'gestor_agente',
-                'municipio': 'Angra dos Reis',
-                'uf': 'RJ'
-            },
-            'defesa_rio': {
-                'username': 'defesa_rio',
-                'passwords': ['Defesa@123', 'defesa123', 'defesa'],
-                'role': 'admin',
-                'role_level': 'admin_municipal',
-                'email': 'defesacivil@rio.rj.gov.br',
-                'nome_completo': 'Gestor Defesa Civil Municipal Rio de Janeiro',
-                'telefone': '(21) 2222-3333',
-                'matricula': 'MUN-RIO-2026',
-                'cpf': '666.666.666-66',
-                'funcao': 'gestor_agente',
-                'municipio': 'Rio de Janeiro',
-                'uf': 'RJ'
-            },
-            'defesa_petropolis': {
-                'username': 'defesa_petropolis',
-                'passwords': ['Defesa@123', 'defesa123', 'defesa'],
-                'role': 'admin',
-                'role_level': 'admin_municipal',
-                'email': 'defesacivil@petropolis.rj.gov.br',
-                'nome_completo': 'Gestor Defesa Civil Municipal Petrópolis',
-                'telefone': '(24) 2246-9000',
-                'matricula': 'MUN-PET-2026',
-                'cpf': '777.777.777-77',
-                'funcao': 'gestor_agente',
-                'municipio': 'Petrópolis',
-                'uf': 'RJ'
-            },
-            'org': {
-                'username': 'org',
-                'passwords': ['Org@123', 'org123', 'org'],
-                'role': 'org',
-                'role_level': 'org',
-                'email': 'contato@orgamb.org.br',
-                'nome_completo': 'Organização Técnica Ambientalista',
-                'telefone': '(24) 98888-4000',
-                'matricula': 'ORG-ANG-2026',
-                'cpf': '444.444.444-44',
-                'funcao': 'gestor_agente',
-                'municipio': 'Angra dos Reis',
-                'uf': 'RJ'
-            },
-            'user': {
-                'username': 'user',
-                'passwords': ['User@123', 'user123', 'user'],
-                'role': 'user',
-                'role_level': 'user',
-                'email': 'usuario@email.com',
-                'nome_completo': 'Usuário Comum de Campo',
-                'telefone': '(24) 97777-5000',
-                'matricula': 'N/A',
-                'cpf': '555.555.555-55',
-                'funcao': 'agente',
-                'municipio': 'Angra dos Reis',
-                'uf': 'RJ'
-            }
-        }
-        
+
         conn = get_db_connection()
-        user_row = conn.execute('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', (username,)).fetchone()
+        user_row = conn.execute(
+            'SELECT * FROM users WHERE LOWER(username) = LOWER(?) OR (email IS NOT NULL AND email != \'\' AND LOWER(email) = LOWER(?))',
+            (username, username)
+        ).fetchone()
+        conn.close()
         u_dict = dict(user_row) if user_row else None
-        
+
         is_valid = False
-        if u_dict:
+        if u_dict and password:
             pwd_hash = u_dict.get('password_hash') or u_dict.get('password')
             if pwd_hash:
                 try:
                     is_valid = check_password_hash(pwd_hash, password)
                 except Exception:
-                    is_valid = (pwd_hash == password)
-        
-        # Se nao validou pela hash ou se a conta base nao estava no banco
-        if not is_valid and uname_low in BASE_ACCOUNTS:
-            meta = BASE_ACCOUNTS[uname_low]
-            if password in meta['passwords']:
-                is_valid = True
-                new_hash = generate_password_hash(meta['passwords'][0])
-                if u_dict:
-                    try:
-                        conn.execute('''
-                            UPDATE users SET password = ?, password_hash = ?, role = ?, role_level = ?, funcao = ?, municipio = ?, uf = ? WHERE id = ?
-                        ''', (new_hash, new_hash, meta['role'], meta['role_level'], meta.get('funcao', 'gestor_agente'), meta.get('municipio', 'Angra dos Reis'), meta.get('uf', 'RJ'), u_dict['id']))
-                        conn.commit()
-                        u_dict['password_hash'] = new_hash
-                        u_dict['role'] = meta['role']
-                        u_dict['role_level'] = meta['role_level']
-                        u_dict['funcao'] = meta.get('funcao', 'gestor_agente')
-                        u_dict['municipio'] = meta.get('municipio', 'Angra dos Reis')
-                        u_dict['uf'] = meta.get('uf', 'RJ')
-                    except Exception as e:
-                        conn.rollback()
-                        print("Erro ao atualizar hash base:", e)
-                else:
-                    try:
-                        conn.execute('''
-                            INSERT INTO users (username, password, password_hash, role, role_level, email, nome_completo, telefone, matricula, cpf, funcao, municipio, uf)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ''', (
-                            meta['username'], new_hash, new_hash, meta['role'], meta['role_level'],
-                            meta['email'], meta['nome_completo'], meta['telefone'], meta['matricula'], meta['cpf'],
-                            meta.get('funcao', 'gestor_agente'), meta.get('municipio', 'Angra dos Reis'), meta.get('uf', 'RJ')
-                        ))
-                        conn.commit()
-                        inserted = conn.execute('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', (meta['username'],)).fetchone()
-                        if inserted:
-                            u_dict = dict(inserted)
-                    except Exception as e:
-                        conn.rollback()
-                        print("Erro ao inserir conta base:", e)
-                        inserted = conn.execute('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', (meta['username'],)).fetchone()
-                        if inserted:
-                            u_dict = dict(inserted)
-        
-        conn.close()
+                    is_valid = False
 
         if is_valid and u_dict:
             user_obj = User(
