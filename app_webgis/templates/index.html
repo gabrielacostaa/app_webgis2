@@ -71,7 +71,7 @@
                 <span><i class="bi bi-layers-half text-warning me-1"></i> CAMADAS OPERACIONAIS</span>
                 <span class="badge bg-primary rounded-pill px-2 py-0.5" style="font-size: 9px;">Acervo</span>
             </div>
-            <div id="layer-list" style="max-height: 220px; overflow-y: auto; padding-right: 2px;">
+            <div id="layer-list" style="max-height: 320px; overflow-y: auto; padding-right: 2px;">
                 <div class="text-center py-3" id="layer-spinner">
                     <div class="spinner-border spinner-border-sm text-info" role="status"></div>
                     <p class="small text-muted mt-2 mb-0" style="font-size: 11px;">Carregando camadas territoriais...</p>
@@ -626,5 +626,5 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 </script>
-<script src="{{ url_for('static', filename='js/map.js') }}"></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261216"></script>
 {% endblock %}

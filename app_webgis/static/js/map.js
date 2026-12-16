@@ -451,29 +451,184 @@ document.addEventListener("DOMContentLoaded", function() {
 
             const canvasRenderer = L.canvas({ padding: 0.5 });
 
+            // Agrupamento hierárquico de camadas: Estado do Rio de Janeiro (acima) -> Municípios (ex: Angra dos Reis)
+            function resolveLayerGroup(layerData) {
+                const fn = (layerData.filename || '').toLowerCase();
+                const nm = (layerData.name || '').toLowerCase();
+                const cat = (layerData.category || '').toLowerCase();
+
+                // Camadas de abrangência estadual (Estado do Rio de Janeiro)
+                if (
+                    fn.includes('setores') ||
+                    nm.includes('setores') ||
+                    nm.includes('(rj)') ||
+                    nm.includes('estado do rio') ||
+                    cat.includes('estadual')
+                ) {
+                    return {
+                        scope: 'estado',
+                        key: 'estado_rj',
+                        title: 'Estado do Rio de Janeiro',
+                        subtitle: 'Camadas Estaduais',
+                        icon: 'bi-globe-americas',
+                        iconClass: 'text-info'
+                    };
+                }
+
+                // Camadas municipais de Angra dos Reis
+                if (
+                    fn.includes('angra') ||
+                    fn.includes('hidrografia') ||
+                    fn.includes('areasurbanizadas') ||
+                    fn.includes('trechodrenagem') ||
+                    fn.includes('zonarisco_pmangra') ||
+                    nm.includes('angra') ||
+                    nm.includes('pm - ar') ||
+                    nm.includes('hidrografia') ||
+                    nm.includes('bacia hidrográfica') ||
+                    nm.includes('área urbanizada') ||
+                    nm.includes('area urbanizada') ||
+                    nm.includes('pontos de deslizamento') ||
+                    cat.includes('angra')
+                ) {
+                    return {
+                        scope: 'municipio',
+                        key: 'mun_angra_dos_reis',
+                        title: 'Angra dos Reis',
+                        subtitle: 'Município (RJ)',
+                        icon: 'bi-geo-alt-fill',
+                        iconClass: 'text-warning'
+                    };
+                }
+
+                return {
+                    scope: 'outros',
+                    key: 'outros',
+                    title: 'Outras Camadas',
+                    subtitle: 'Acervo Adicional',
+                    icon: 'bi-folder2-open',
+                    iconClass: 'text-secondary'
+                };
+            }
+
+            function createCollapsibleGroup(groupMeta, layerCount) {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'gis-layer-group';
+                wrapper.dataset.groupKey = groupMeta.key;
+
+                const headerBtn = document.createElement('button');
+                headerBtn.type = 'button';
+                headerBtn.className = 'gis-layer-group-header';
+                headerBtn.setAttribute('aria-expanded', 'false');
+
+                const countLabel = layerCount === 1 ? '1 camada' : `${layerCount} camadas`;
+                headerBtn.innerHTML = `
+                    <div class="d-flex align-items-center gap-2 min-w-0">
+                        <i class="bi ${groupMeta.icon} ${groupMeta.iconClass}" style="font-size: 13px; flex-shrink: 0;"></i>
+                        <div class="min-w-0">
+                            <div class="fw-bold text-white text-truncate" style="font-size: 11.5px; line-height: 1.2;">${groupMeta.title}</div>
+                            <small class="text-white-50" style="font-size: 9.5px;">${groupMeta.subtitle} • ${countLabel}</small>
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-1.5 flex-shrink-0">
+                        <span class="badge rounded-pill bg-info text-dark d-none gis-group-active-badge" style="font-size: 9px; padding: 2px 6px;">0</span>
+                        <i class="bi bi-chevron-down gis-group-chevron"></i>
+                    </div>
+                `;
+
+                const body = document.createElement('div');
+                body.className = 'gis-layer-group-body';
+
+                headerBtn.addEventListener('click', function() {
+                    const isOpen = wrapper.classList.toggle('expanded');
+                    headerBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+                });
+
+                wrapper.appendChild(headerBtn);
+                wrapper.appendChild(body);
+
+                const activeBadge = headerBtn.querySelector('.gis-group-active-badge');
+                function updateActiveCount() {
+                    const activeCount = body.querySelectorAll('input[type="checkbox"]:checked').length;
+                    if (activeBadge) {
+                        if (activeCount > 0) {
+                            activeBadge.textContent = `${activeCount} ativa${activeCount > 1 ? 's' : ''}`;
+                            activeBadge.classList.remove('d-none');
+                        } else {
+                            activeBadge.classList.add('d-none');
+                        }
+                    }
+                }
+
+                return { wrapper, body, updateActiveCount };
+            }
+
+            const groupedMap = new Map();
             layers.forEach(layerData => {
-                const filename = (layerData.filename || '').toLowerCase();
-                const name = (layerData.name || '').toLowerCase();
+                const meta = resolveLayerGroup(layerData);
+                if (!groupedMap.has(meta.key)) {
+                    groupedMap.set(meta.key, { meta, items: [] });
+                }
+                groupedMap.get(meta.key).items.push(layerData);
+            });
 
-                // Identifica se é a camada de pontos de ocorrência históricos registrados
-                const isRegisteredPoints = filename.includes('pontos') || name.includes('pontos') || name.includes('deslizamento');
+            const estadoGroups = [];
+            const municipioGroups = [];
+            const outrosGroups = [];
+            groupedMap.forEach(entry => {
+                if (entry.meta.scope === 'estado') estadoGroups.push(entry);
+                else if (entry.meta.scope === 'municipio') municipioGroups.push(entry);
+                else outrosGroups.push(entry);
+            });
+            municipioGroups.sort((a, b) => a.meta.title.localeCompare(b.meta.title, 'pt-BR'));
 
-                // Identifica se é camada grande em GeoPackage servida sob demanda por recorte do mapa (BBOX)
-                const isBboxLayer = filename.endsWith('.gpkg');
-                const isSetores = filename.includes('setores') || name.includes('setores');
-                const isZonaRisco = filename.includes('zonarisco') || filename.includes('zona_risco') || name.includes('zonas de risco') || name.includes('zona de risco');
+            const orderedGroups = [];
+            estadoGroups.forEach(g => orderedGroups.push({ type: 'group', entry: g }));
+            if (municipioGroups.length > 0) {
+                orderedGroups.push({ type: 'divider', label: 'Por Município' });
+                municipioGroups.forEach(g => orderedGroups.push({ type: 'group', entry: g }));
+            }
+            if (outrosGroups.length > 0) {
+                orderedGroups.push({ type: 'divider', label: 'Acervo Geral' });
+                outrosGroups.forEach(g => orderedGroups.push({ type: 'group', entry: g }));
+            }
 
-                // Identifica se é camada de Limite Municipal ou Buffer (LINHA TRACEJADA VERMELHA E SEM PREENCHIMENTO)
-                const isBoundaryOrBuffer = !isRegisteredPoints && !isSetores && !isZonaRisco && (
-                    filename === 'angra.geojson' ||
-                    filename === 'au_angra_geojson.geojson' ||
-                    filename.includes('buffer') ||
-                    name.includes('buffer') ||
-                    name.includes('limite municipal') ||
-                    name === 'angra dos reis'
-                );
+            orderedGroups.forEach(node => {
+                if (!layerListDiv) return;
+                if (node.type === 'divider') {
+                    const divider = document.createElement('div');
+                    divider.className = 'gis-layer-divider';
+                    divider.innerHTML = `<span>${node.label}</span>`;
+                    layerListDiv.appendChild(divider);
+                    return;
+                }
 
-                if (layerListDiv) {
+                const { meta, items } = node.entry;
+                const groupUi = createCollapsibleGroup(meta, items.length);
+                layerListDiv.appendChild(groupUi.wrapper);
+
+                items.forEach(layerData => {
+                    const filename = (layerData.filename || '').toLowerCase();
+                    const name = (layerData.name || '').toLowerCase();
+
+                    // Identifica se é a camada de pontos de ocorrência históricos registrados
+                    const isRegisteredPoints = filename.includes('pontos') || name.includes('pontos') || name.includes('deslizamento');
+
+                    // Identifica se é camada grande em GeoPackage servida sob demanda por recorte do mapa (BBOX)
+                    const isBboxLayer = filename.endsWith('.gpkg');
+                    const isSetores = filename.includes('setores') || name.includes('setores');
+                    const isZonaRisco = filename.includes('zonarisco') || filename.includes('zona_risco') || name.includes('zonas de risco') || name.includes('zona de risco');
+
+                    // Identifica se é camada de Limite Municipal ou Buffer (LINHA TRACEJADA VERMELHA E SEM PREENCHIMENTO)
+                    const isBoundaryOrBuffer = !isRegisteredPoints && !isSetores && !isZonaRisco && (
+                        filename === 'angra.geojson' ||
+                        filename === 'au_angra_geojson.geojson' ||
+                        filename.includes('buffer') ||
+                        name.includes('buffer') ||
+                        name.includes('limite municipal') ||
+                        name === 'angra dos reis'
+                    );
+
                     const div = document.createElement('div');
                     div.className = 'gis-layer-item';
                     
@@ -490,7 +645,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     
                     div.appendChild(label);
                     div.appendChild(input);
-                    layerListDiv.appendChild(div);
+                    groupUi.body.appendChild(div);
 
                     let geojsonLayer = null;
                     let bboxMoveHandler = null;
@@ -676,6 +831,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     }
 
                     input.addEventListener('change', function() {
+                        groupUi.updateActiveCount();
                         if (this.checked) {
                             if (isBboxLayer) {
                                 geojsonLayer = L.featureGroup().addTo(map);
@@ -805,7 +961,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             }
                         }
                     });
-                }
+                });
             });
         })
         .catch(err => console.error("Erro ao buscar camadas:", err));
