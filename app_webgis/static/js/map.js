@@ -461,9 +461,10 @@ document.addEventListener("DOMContentLoaded", function() {
                 // Identifica se é camada grande em GeoPackage servida sob demanda por recorte do mapa (BBOX)
                 const isBboxLayer = filename.endsWith('.gpkg');
                 const isSetores = filename.includes('setores') || name.includes('setores');
+                const isZonaRisco = filename.includes('zonarisco') || filename.includes('zona_risco') || name.includes('zonas de risco') || name.includes('zona de risco');
 
                 // Identifica se é camada de Limite Municipal ou Buffer (LINHA TRACEJADA VERMELHA E SEM PREENCHIMENTO)
-                const isBoundaryOrBuffer = !isRegisteredPoints && !isSetores && (
+                const isBoundaryOrBuffer = !isRegisteredPoints && !isSetores && !isZonaRisco && (
                     filename === 'angra.geojson' ||
                     filename === 'au_angra_geojson.geojson' ||
                     filename.includes('buffer') ||
@@ -522,6 +523,100 @@ document.addEventListener("DOMContentLoaded", function() {
                             </div>
                         `;
                         layer.bindPopup(html, { maxWidth: 320 });
+                    }
+
+                    function escapeHtml(value) {
+                        return String(value)
+                            .replace(/&/g, '&amp;')
+                            .replace(/</g, '&lt;')
+                            .replace(/>/g, '&gt;')
+                            .replace(/"/g, '&quot;')
+                            .replace(/'/g, '&#39;');
+                    }
+
+                    function getZonaRiscoStyle(feature) {
+                        const p = (feature && feature.properties) || {};
+                        const grau = String(p.Grau_risco || p.grau_risco || '').trim().toUpperCase();
+                        const risco = String(p.Risco || p.risco || '').trim().toLowerCase();
+
+                        if (grau === 'R4' || risco.includes('muito alto')) {
+                            return {
+                                color: '#B91C1C',
+                                weight: 1.8,
+                                opacity: 0.95,
+                                fillColor: '#EF4444',
+                                fillOpacity: 0.50
+                            };
+                        }
+                        if (grau === 'R3' || risco.includes('alto')) {
+                            return {
+                                color: '#C2410C',
+                                weight: 1.5,
+                                opacity: 0.92,
+                                fillColor: '#F97316',
+                                fillOpacity: 0.44
+                            };
+                        }
+                        if (grau === 'R2' || risco.includes('médio') || risco.includes('medio')) {
+                            return {
+                                color: '#A16207',
+                                weight: 1.4,
+                                opacity: 0.9,
+                                fillColor: '#FACC15',
+                                fillOpacity: 0.40
+                            };
+                        }
+                        return {
+                            color: '#15803D',
+                            weight: 1.4,
+                            opacity: 0.9,
+                            fillColor: '#22C55E',
+                            fillOpacity: 0.35
+                        };
+                    }
+
+                    function formatZonaRiscoPopup(feature, layer) {
+                        const p = (feature && feature.properties) || {};
+                        const grau = String(p.Grau_risco || p.grau_risco || '').trim().toUpperCase();
+                        const riscoLabel = String(p.Risco || p.risco || '').trim();
+                        const isMuitoAlto = grau === 'R4' || riscoLabel.toLowerCase().includes('muito alto');
+                        const badgeStyle = isMuitoAlto
+                            ? 'background-color:#DC2626;color:#FFFFFF;'
+                            : 'background-color:#EA580C;color:#FFFFFF;';
+                        const badgeText = [grau, riscoLabel].filter(Boolean).join(' – ') || 'Zona de Risco';
+
+                        const row = (lbl, val) => {
+                            if (val === null || val === undefined || String(val).trim() === '') return '';
+                            return `<tr><th class="text-secondary pe-2 text-nowrap">${lbl}</th><td class="fw-semibold">${escapeHtml(val)}</td></tr>`;
+                        };
+
+                        const html = `
+                            <div style="max-width: 320px; font-size: 11px;">
+                                <div class="d-flex align-items-center justify-content-between gap-2 mb-1.5">
+                                    <span class="fw-bold text-dark"><i class="bi bi-exclamation-triangle-fill text-danger me-1"></i>Zona de Risco</span>
+                                    <span class="badge rounded-pill" style="${badgeStyle} font-size: 10px;">${escapeHtml(badgeText)}</span>
+                                </div>
+                                <table class="table table-sm table-striped mb-0" style="font-size: 10.5px;">
+                                    <tbody>
+                                        ${row('Setor', p.Setor)}
+                                        ${row('Bairro', p.Bairro)}
+                                        ${row('Tipologia', p.Tipologia)}
+                                        ${row('Processo', p.Tipolo_g1)}
+                                        ${row('Descrição', p.descri____o)}
+                                        ${row('Data do Setor', p.Data_setor)}
+                                        ${row('Fonte', p.Fonte)}
+                                    </tbody>
+                                </table>
+                            </div>
+                        `;
+                        layer.bindPopup(html, { maxWidth: 340 });
+
+                        layer.on('mouseover', function() {
+                            this.setStyle({ weight: 2.8, fillOpacity: 0.68 });
+                        });
+                        layer.on('mouseout', function() {
+                            this.setStyle(getZonaRiscoStyle(feature));
+                        });
                     }
 
                     function loadBboxViewport() {
@@ -613,6 +708,9 @@ document.addEventListener("DOMContentLoaded", function() {
                                     
                                     geojsonLayer = L.geoJSON(data, {
                                         style: function (feature) {
+                                            if (isZonaRisco) {
+                                                return getZonaRiscoStyle(feature);
+                                            }
                                             if (isBoundaryOrBuffer) {
                                                 return {
                                                     color: '#DC2626',      // Vermelho forte
@@ -644,11 +742,25 @@ document.addEventListener("DOMContentLoaded", function() {
                                                 fillOpacity: 0.8
                                             });
                                         },
-                                        onEachFeature: onEachFeature
+                                        onEachFeature: isZonaRisco ? formatZonaRiscoPopup : onEachFeature
                                     }).addTo(map);
                                     
                                     geojsonLayer._layerIdKey = 'layer_' + layerData.id;
-                                    if (isRegisteredPoints) {
+                                    if (isZonaRisco) {
+                                        geojsonLayer.legendHtml = `
+                                            <div class="w-100">
+                                                <div class="fw-semibold text-white mb-1" style="font-size:10.5px;">${layerData.name}</div>
+                                                <div class="d-flex align-items-center gap-2 mb-1">
+                                                    <span class="d-inline-block rounded-1 border" style="width:12px;height:12px;background:rgba(239,68,68,0.55);border-color:#B91C1C !important;"></span>
+                                                    <span style="font-size:10.5px;">R4 – Risco Muito Alto</span>
+                                                </div>
+                                                <div class="d-flex align-items-center gap-2">
+                                                    <span class="d-inline-block rounded-1 border" style="width:12px;height:12px;background:rgba(249,115,22,0.50);border-color:#C2410C !important;"></span>
+                                                    <span style="font-size:10.5px;">R3 – Risco Alto</span>
+                                                </div>
+                                            </div>
+                                        `;
+                                    } else if (isRegisteredPoints) {
                                         geojsonLayer.legendHtml = '<span class="legend-gps-white me-1"><i class="bi bi-geo-alt-fill"></i></span><span>' + layerData.name + ' (GPS Branco)</span>';
                                     } else if (isBoundaryOrBuffer) {
                                         geojsonLayer.legendHtml = '<span class="legend-line-dashed-red me-1"></span><span>' + layerData.name + ' (Tracejado Vermelho)</span>';

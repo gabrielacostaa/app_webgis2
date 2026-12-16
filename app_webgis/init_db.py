@@ -58,7 +58,9 @@ def init_db():
         ('Hidrografia', 'hidrografia.geojson', 1, 'Hidrografia - IBGE'),
         ('Bacia Hidrográfica - Buffer', 'BHangra_buffer_GJ.geojson', 1, 'Hidrografia'),
         ('Área Urbanizada', 'areasurbanizadas.geojson', 1, 'IBGE'),
-        ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências')
+        ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências'),
+        ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 1, 'Censo Demográfico - IBGE'),
+        ('Zonas de Risco Classificadas (Angra)', 'zonarisco_pmangra_classificado.geojson', 1, 'Risco Geológico - PM Angra')
     ]
         
     cursor.executemany('INSERT INTO layers (name, filename, is_active, category) VALUES (?, ?, ?, ?)', ordered_layers)

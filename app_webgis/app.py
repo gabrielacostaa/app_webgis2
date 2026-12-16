@@ -750,7 +750,8 @@ def upgrade_db():
                 ('Bacia Hidrográfica - Buffer', 'BHangra_buffer_GJ.geojson', 1, 'Hidrografia'),
                 ('Área Urbanizada', 'areasurbanizadas_angra.geojson', 1, 'IBGE'),
                 ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências'),
-                ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 1, 'Censo Demográfico - IBGE')
+                ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 1, 'Censo Demográfico - IBGE'),
+                ('Zonas de Risco Classificadas (Angra)', 'zonarisco_pmangra_classificado.geojson', 1, 'Risco Geológico - PM Angra')
             ]
             for l in ordered_layers:
                 conn.execute('''
@@ -761,19 +762,24 @@ def upgrade_db():
     except Exception as e:
         print("Aviso no seed de camadas:", e)
 
-    # Garante a camada Setores Censitários 2022 (IBGE - RJ) mesmo em bancos já existentes
-    # e remove eventuais duplicatas causadas por inicialização simultânea de workers do Gunicorn
+    # Garante camadas obrigatórias (Setores Censitários 2022 e Zonas de Risco Classificadas)
+    # mesmo em bancos já existentes e remove eventuais duplicatas de workers simultâneos
     try:
-        exists_setores = conn.execute(
-            "SELECT id FROM layers WHERE filename = ?",
-            ('setores_censitarios2022.gpkg',)
-        ).fetchone()
-        if not exists_setores:
-            conn.execute(
-                "INSERT INTO layers (name, filename, is_active, category) VALUES (?, ?, 1, ?)",
-                ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 'Censo Demográfico - IBGE')
-            )
-            conn.commit()
+        required_layers = [
+            ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 'Censo Demográfico - IBGE'),
+            ('Zonas de Risco Classificadas (Angra)', 'zonarisco_pmangra_classificado.geojson', 'Risco Geológico - PM Angra')
+        ]
+        for layer_name, layer_filename, layer_category in required_layers:
+            exists_layer = conn.execute(
+                "SELECT id FROM layers WHERE filename = ?",
+                (layer_filename,)
+            ).fetchone()
+            if not exists_layer:
+                conn.execute(
+                    "INSERT INTO layers (name, filename, is_active, category) VALUES (?, ?, 1, ?)",
+                    (layer_name, layer_filename, layer_category)
+                )
+                conn.commit()
         conn.execute("""
             DELETE FROM layers
             WHERE id NOT IN (
@@ -783,7 +789,7 @@ def upgrade_db():
         conn.commit()
     except Exception as e:
         conn.rollback()
-        print("Aviso ao registrar/deduplicar camada setores_censitarios2022:", e)
+        print("Aviso ao registrar/deduplicar camadas padrão:", e)
     users_cols = [
         ('role_level', 'TEXT DEFAULT "user"'),
         ('email', 'TEXT'),
