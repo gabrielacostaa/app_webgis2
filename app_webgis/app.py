@@ -751,7 +751,7 @@ def upgrade_db():
                 ('Área Urbanizada', 'areasurbanizadas_angra.geojson', 1, 'IBGE'),
                 ('Pontos de Deslizamento Registrados', 'pontos_angra.geojson', 1, 'Ocorrências'),
                 ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 1, 'Censo Demográfico - IBGE'),
-                ('Zonas de Risco Classificadas (Angra)', 'zonarisco_pmangra_classificado.geojson', 1, 'Risco Geológico - PM Angra')
+                ('Zonas de Risco Classificadas (PM - AR)', 'zonarisco_pmangra_classificado.geojson', 1, 'Risco Geológico - PM Angra')
             ]
             for l in ordered_layers:
                 conn.execute('''
@@ -767,17 +767,23 @@ def upgrade_db():
     try:
         required_layers = [
             ('Setores Censitários 2022 (RJ)', 'setores_censitarios2022.gpkg', 'Censo Demográfico - IBGE'),
-            ('Zonas de Risco Classificadas (Angra)', 'zonarisco_pmangra_classificado.geojson', 'Risco Geológico - PM Angra')
+            ('Zonas de Risco Classificadas (PM - AR)', 'zonarisco_pmangra_classificado.geojson', 'Risco Geológico - PM Angra')
         ]
         for layer_name, layer_filename, layer_category in required_layers:
             exists_layer = conn.execute(
-                "SELECT id FROM layers WHERE filename = ?",
+                "SELECT id, name, category FROM layers WHERE filename = ?",
                 (layer_filename,)
             ).fetchone()
             if not exists_layer:
                 conn.execute(
                     "INSERT INTO layers (name, filename, is_active, category) VALUES (?, ?, 1, ?)",
                     (layer_name, layer_filename, layer_category)
+                )
+                conn.commit()
+            elif exists_layer['name'] != layer_name or exists_layer['category'] != layer_category:
+                conn.execute(
+                    "UPDATE layers SET name = ?, category = ? WHERE filename = ?",
+                    (layer_name, layer_category, layer_filename)
                 )
                 conn.commit()
         conn.execute("""
